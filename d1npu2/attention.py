@@ -1,4 +1,4 @@
-"""Optional tiled CPU attention for the released Ryzen AI 1.8 d1-2B graph."""
+"""Optional tiled CPU attention for the released d1-2B graph."""
 from hashlib import sha256
 from pathlib import Path
 
@@ -11,12 +11,24 @@ GRAPH_SHA256 = "572a0b282effb8d78e225a613d91c0bea49b9cb1c7b2edcc8c41e8c0cc191426
 TILE_ROWS = 128
 
 
+def window_tile_rows(version):
+    # ORT 1.30 changes the FP32 reduction order when a local tile starts
+    # halfway through a 256-row block. The receptive field stays at 256.
+    if version.startswith("1.30."):
+        return 256
+    if version.startswith("1.27."):
+        return 128
+    raise RuntimeError("Tiled attention requires Ryzen AI 1.8.0 or 1.9.0")
+
+
 def rewrite(data):
     if sha256(data).hexdigest() != GRAPH_SHA256:
-        raise ValueError("Tiled attention requires the original d1-2B 1.8.0 language graph")
+        raise ValueError("Tiled attention requires the original d1-2B language graph")
     import onnx
+    import onnxruntime as ort
     from onnx import helper
 
+    window_rows = window_tile_rows(ort.__version__)
     model = onnx.load_model_from_string(data)
     graph = model.graph
     by_output = {out: node for node in graph.node for out in node.output if out}
@@ -43,7 +55,7 @@ def rewrite(data):
             # checks that attention_mask is all ones and derives lengths from S.
             node.CopyFrom(helper.make_node(
                 "WindowAttention", [*node.input[:3], "attention_mask"], list(node.output),
-                name=node.name + "/window", domain=DOMAIN, tile_size=128))
+                name=node.name + "/window", domain=DOMAIN, tile_size=window_rows))
             windows += 1
     if (full, windows) != (6, 5):
         raise ValueError("Expected six set and five window attention layers")
@@ -69,9 +81,6 @@ def rewrite(data):
 def prepare(path, options):
     if not LIBRARY.is_file():
         raise FileNotFoundError("Run tools/build_attention.py before enabling tiled attention")
-    import onnxruntime as ort
-    if not ort.__version__.startswith("1.27."):
-        raise RuntimeError("Tiled attention requires the ONNX Runtime 1.27 build from Ryzen AI 1.8.0")
     model = rewrite(path.read_bytes())
     options.add_session_config_entry("session.model_external_initializers_file_folder_path", str(path.parent))
     options.register_custom_ops_library(str(LIBRARY))

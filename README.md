@@ -9,7 +9,24 @@ d1 returns calibrated probabilities for typed questions without generating text.
 ## Requirements and installation
 
 - Windows 11, Ryzen AI 300-series NPU and its driver.
-- [Ryzen AI Software 1.8.0](https://ryzenai.docs.amd.com/). Its environment supplies ONNX Runtime with `RyzenAILightExecutionProvider` and `VitisAIExecutionProvider`.
+- [Ryzen AI Software](https://ryzenai.docs.amd.com/) 1.9.0 (ONNX Runtime 1.30) or 1.8.0 (ONNX Runtime 1.27). Use the Python environment and deployment from the same SDK.
+
+Both versions run the same converted weights. Switching SDKs can change probabilities and decisions near a threshold. Keep the previous SDK available when validating a migration.
+
+### Ryzen AI 1.9.0
+
+Run these commands in PowerShell using the SDK's Python. If you already have the model, skip the download and use its directory with `--model`.
+
+```powershell
+git clone https://github.com/tomhda/d1-2b-ryzen-ai-npu.git
+cd d1-2b-ryzen-ai-npu
+$python = "$env:USERPROFILE\RyzenAI\ryzen-ai-1.9.0\Scripts\python.exe"
+& $python -m pip install -e ".[download]"
+& $python -m d1npu2 download --to C:/models/d1-2B-ryzen-ai-npu
+& $python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image screenshot.png
+```
+
+### Ryzen AI 1.8.0
 
 ```bash
 conda create --clone ryzen-ai-1.8.0 -n d1npu2
@@ -20,9 +37,11 @@ pip install -e ".[download]"
 python -m d1npu2 download --to C:/models/d1-2B-ryzen-ai-npu
 ```
 
-The model download is about 2.4 GB. The package uses NumPy, Pillow and tokenizers; it does not require PyTorch, transformers or torchvision. Do not replace Ryzen AI's ONNX Runtime with the PyPI `onnxruntime` package. The separate module name `d1npu2` allows installation alongside the 3B runtime.
+The model download is about 2.4 GB. The package uses NumPy, Pillow and tokenizers. It does not require PyTorch, transformers or torchvision. Do not replace Ryzen AI's ONNX Runtime with the PyPI `onnxruntime` package. The separate module name `d1npu2` allows installation alongside the 3B runtime.
 
 ## Use
+
+The examples assume that `python` points to the matching SDK environment. In the PowerShell setup above, use `& $python` instead.
 
 ```bash
 python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image screenshot.png
@@ -50,23 +69,40 @@ For long inputs or multiple questions, add `--tiled-attention` to `decide` or `s
 
 The optional CPU operators skip masked blocks in six question-set layers and reuse up to 256 preceding tokens per tile in five local layers. The runtime checks the original d1-2B language graph and rewrites it in memory. It reuses the same weights and vision cache. NPU projection placement is unchanged.
 
-Use the released model with Ryzen AI 1.8.0, its ONNX Runtime 1.27 and the SDK's `onnx` package. The Windows x64 DLL is included. To rebuild it from this checkout, run `python tools/build_attention.py` in the SDK environment with MSVC x64 Build Tools and a Windows SDK installed. Run `python -m unittest discover -s tests -v` to compare the CPU operators. Set `D1_2B_MODEL` to the model directory for the graph test and `D1_2B_TEST_MAX=1` for the 4096-token reference test.
+Both SDKs use the included Windows x64 DLL and their own `onnx` package. To preserve the standard kernel's FP32 rounding, local layers use 128 rows per tile on 1.8.0 and 256 on 1.9.0. The attention window stays at 256 tokens.
+
+To rebuild the shared DLL, run `python tools/build_attention.py` in the **1.8.0** environment with MSVC x64 Build Tools and a Windows SDK installed. Run `python -m unittest discover -s tests -v` in either SDK to compare the CPU operators. Set `D1_2B_MODEL` to the model directory for the graph test and `D1_2B_TEST_MAX=1` for the 4096-token reference test.
 
 ### First image setup
 
 When you process an image for the first time, the application automatically generates the data needed to run the vision model on your NPU. This can take about 10 minutes. Later runs automatically reuse the saved data, so you can continue using the same commands.
 
-The downloaded model and this generated execution data are stored separately. The default location for the generated data is `%LOCALAPPDATA%/d1npu2`. Use `--cache-dir` if you want to choose its location. Use `--ryzen-ai-dir` if Ryzen AI Software is installed outside `C:/Program Files/RyzenAI/1.8.0`.
+The runtime stores each SDK's vision data separately under `%LOCALAPPDATA%/d1npu2` or your `--cache-dir`. Version 1.8.0 keeps its existing layout. Version 1.9.0 uses the `ryzen-ai-1.9.0` subdirectory and compiles once on the first image. The default installations are `C:/Program Files/RyzenAI/1.8.0` and `%USERPROFILE%/RyzenAI/1.9.0`. For a custom installation, pass its root or deployment directory with `--ryzen-ai-dir`.
 
 #### If the environment changes or setup fails
 
-The generated data depends on the NPU, its driver and Ryzen AI Software. After changing these, select an empty directory with `--cache-dir` to generate data for the new environment. Use the same option if the application reports incomplete or incompatible execution data. You do not need to download the model again. Existing generated files are retained when an error is reported.
+After changing the NPU or driver, select an empty directory with `--cache-dir` to generate data for the new environment. Use the same option if the application reports incomplete or incompatible execution data. You do not need to download the model again. Existing generated files are retained when an error is reported.
 
 ## NPU execution and measurements
 
 - Vision: one NPU graph, with attention/rotary decomposition and an equivalent 2048×2 projector split. Original GELU attributes are preserved.
 - Language: 143 main projection kernels converted for the NPU. Dense weights are 4-bit, embedding weights 8-bit, attention gates FP32. Embeddings, language Attention/Conv and image preprocessing retain CPU work. This does not mean 100% NPU utilization.
 - `--profile-dir profiles` records execution-provider placement and rejects observed vision CPU fallback or missing language NPU projection events.
+
+### SDK comparison
+
+Median seconds per screenshot on a Ryzen AI 7 PRO 350, 32 GB RAM, Windows 11, driver 32.0.20102.4480. Each row uses a separate set of 12 screenshots. Both configurations processed each screen in turn, alternating which went first. The runs used four language threads, a warm vision cache, two warm-up requests and no profiling. The 24-question workload uses two packs of 12. The three-question workload uses the screen preset.
+
+| Comparison | 24 questions | 3 questions |
+|---|---:|---:|
+| Standard, 1.8.0 → 1.9.0 | 2.270 → 2.004 | 0.530 → 0.474 |
+| Tiled, 1.8.0 → 1.9.0 | 2.238 → 2.097 | 0.541 → 0.489 |
+| 1.9.0, standard → tiled | 2.204 → 2.060 | 0.496 → 0.499 |
+| 1.8.0 standard → 1.9.0 tiled | 2.536 → 2.142 | 0.566 → 0.500 |
+
+On 1.9.0, standard and tiled logits matched bit for bit on all 46 forward passes in their paired run, including warm-ups and long text. Across SDKs, 1,143 of 1,152 decisions agreed on the 48 screenshots with 24 questions each. The comparison used saved 1.8.0 results for 12 of the screens. Of 1,054 labeled decisions, 899 were correct on 1.8.0 and 902 on 1.9.0. This small difference does not establish an accuracy improvement.
+
+### Memory and CPU reference
 
 On a Ryzen AI 7 PRO 350 / 32 GB / Windows 11 / Ryzen AI Software 1.8.0, a separate benchmark used two screenshots, 24 questions (two sets of 12), three passes, profiling off and four counterbalanced pairs. Both model configurations ran without PyTorch, transformers or torchvision and used the same SDK. The 3B figures apply to its framework-free configuration, not its transformers-based configuration:
 

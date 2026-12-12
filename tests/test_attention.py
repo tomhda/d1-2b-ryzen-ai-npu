@@ -9,6 +9,12 @@ from d1npu2 import attention
 
 
 class GraphTests(unittest.TestCase):
+    def test_window_rows_follow_the_runtime(self):
+        self.assertEqual(attention.window_tile_rows("1.27.0"), 128)
+        self.assertEqual(attention.window_tile_rows("1.30.0"), 256)
+        with self.assertRaisesRegex(RuntimeError, "Tiled attention"):
+            attention.window_tile_rows("1.28.0")
+
     def test_unknown_graph_is_rejected_before_rewrite(self):
         with self.assertRaisesRegex(ValueError, "original d1-2B"):
             attention.rewrite(b"another export")
@@ -53,6 +59,7 @@ class GraphTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("D1_2B_MODEL"), "Set D1_2B_MODEL to the released model directory")
     def test_rewrite_keeps_external_weights_and_outputs(self):
         import onnx
+        import onnxruntime as ort
         path = Path(os.environ["D1_2B_MODEL"]) / "language/model.onnx"
         data = path.read_bytes()
         before = onnx.load_model_from_string(data)
@@ -60,6 +67,9 @@ class GraphTests(unittest.TestCase):
         ops = [n.op_type for n in model.graph.node]
         self.assertEqual(ops.count("PackedAttention"), 6)
         self.assertEqual(ops.count("WindowAttention"), 5)
+        widths = [onnx.helper.get_attribute_value(a) for n in model.graph.node
+                  if n.op_type == "WindowAttention" for a in n.attribute if a.name == "tile_size"]
+        self.assertEqual(widths, [attention.window_tile_rows(ort.__version__)] * 5)
         self.assertEqual(ops.count("MatMulNBitsBf"), 143)
         self.assertEqual(ops.count("RotaryEmbedding"), 22)
         self.assertNotIn("MultiHeadAttention", ops)
@@ -107,6 +117,7 @@ def make_session(op, inputs, outputs, attributes):
 class KernelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import onnxruntime as ort
         from onnx import TensorProto as T
         q = T.FLOAT, [1, "s", 2048]
         kv = T.FLOAT, [1, "s", 512]
@@ -118,7 +129,8 @@ class KernelTests(unittest.TestCase):
         cls.packed = make_session(
             "PackedAttention", {**inputs, "ids": mask, "valid": mask}, {"y": q},
             dict(tile_size=attention.TILE_ROWS))
-        cls.window = make_session("WindowAttention", {**inputs, "valid": mask}, outputs, dict(tile_size=128))
+        cls.window = make_session("WindowAttention", {**inputs, "valid": mask}, outputs,
+                                  dict(tile_size=attention.window_tile_rows(ort.__version__)))
         cls.mha = make_session(
             "MultiHeadAttention", {"q": q, "k": q, "v": q,
                                     "bias": (T.FLOAT, [1, 1, "s", "s"])},
@@ -172,7 +184,7 @@ class KernelTests(unittest.TestCase):
                 self.check_packed(lengths)
 
     def test_window_and_exported_caches(self):
-        for s in (30, 127, 128, 129, 255, 256, 257, 385, 513, 685, 1025, 1073):
+        for s in (30, 127, 128, 129, 255, 256, 257, 384, 385, 512, 513, 685, 769, 1025, 1073):
             with self.subTest(length=s):
                 self.check_window(s)
 

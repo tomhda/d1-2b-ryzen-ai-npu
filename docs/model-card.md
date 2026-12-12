@@ -26,7 +26,7 @@ Converted [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) for Ryzen AI 3
 
 ## Use
 
-Install the runtime into a clone of the Ryzen AI Software environment. Do not replace its ONNX Runtime with the PyPI package.
+The same model files work with the updated runtime on Ryzen AI 1.9.0 (ONNX Runtime 1.30) and 1.8.0 (ONNX Runtime 1.27). Follow the [runtime installation guide](https://github.com/tomhda/d1-2b-ryzen-ai-npu#requirements-and-installation) for 1.9.0. The commands below use 1.8.0. Keep the SDK's own ONNX Runtime. Each SDK creates its own vision cache. Recheck decisions near thresholds when changing SDKs.
 
 ```bash
 conda create --clone ryzen-ai-1.8.0 -n d1npu2
@@ -63,7 +63,7 @@ Model files and upstream checkpoint source use the LFM Open License v1.0 (`LICEN
 
 ## 日本語
 
-AMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Windows 11とRyzen AI Software 1.8.0を用意し、上記の手順で実行プログラムとモデルをインストールしてください。PyTorch・transformers・torchvisionは不要です。
+AMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Windows 11で、Ryzen AI Software 1.8.0と1.9.0の両方に同じモデルを使えます。1.9.0の手順は[実行プログラムの説明](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/README.md)を参照してください。SDKを切り替えると、しきい値に近い判定が変わる場合があります。PyTorch・transformers・torchvisionは不要です。
 
 初めて画像を処理すると、お使いのNPUに必要な実行用データをPC上に自動生成します。初回は約10分かかる場合があります。このデータはモデルとは別に保存され、以降の実行では自動的に再利用されます。
 

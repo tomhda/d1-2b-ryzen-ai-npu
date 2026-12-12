@@ -1,9 +1,36 @@
 import json,pathlib,tempfile,unittest
 from unittest.mock import patch
 from d1npu2.questions import validate_questions,format_answer
-from d1npu2.sessions import vision_fingerprint,complete_context
+from d1npu2.sessions import vision_fingerprint,complete_context,runtime_paths
 
 class RuntimeTests(unittest.TestCase):
+    @patch.dict('os.environ', {'RYZEN_AI_DIR': ''})
+    def test_default_deployments_and_cache_separation(self):
+        old,old_cache=runtime_paths('1.27.0')
+        new,new_cache=runtime_paths('1.30.0')
+        self.assertEqual(old,pathlib.Path('C:/Program Files/RyzenAI/1.8.0/deployment').resolve())
+        self.assertEqual(new,(pathlib.Path.home()/'RyzenAI/1.9.0/deployment').resolve())
+        self.assertEqual(old_cache.name,'d1npu2')
+        self.assertEqual(new_cache,old_cache/'ryzen-ai-1.9.0')
+
+    def test_custom_deployment_and_cache_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=pathlib.Path(directory).resolve()
+            cache=base/'cache'
+            with patch.dict('os.environ', {'RYZEN_AI_DIR': str(base/'sdk')}):
+                self.assertEqual(runtime_paths('1.27.0',cache_dir=cache),
+                                 (base/'sdk/deployment',cache))
+                self.assertEqual(runtime_paths('1.30.0',base/'other/deployment',cache),
+                                 (base/'other/deployment',cache/'ryzen-ai-1.9.0'))
+            self.assertFalse(cache.exists())
+
+    def test_mismatched_deployment_and_unknown_runtime(self):
+        for version,folder in [('1.27.0','1.9.0'),('1.30.0','1.8.0')]:
+            with self.assertRaisesRegex(ValueError,'requires'):
+                runtime_paths(version,pathlib.Path('sdk')/folder/'deployment')
+        with self.assertRaisesRegex(RuntimeError,'ONNX Runtime'):
+            runtime_paths('1.28.0')
+
     def test_question_validation_and_threshold(self):
         q=validate_questions({'q':{'type':'noul','instructions':'Is it visible?','threshold':.7,'invert':True}})['q']
         result=format_answer('noul',['yes','no'],[.2,.8],q['threshold'],q['invert'])

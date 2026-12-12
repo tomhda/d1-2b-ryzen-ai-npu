@@ -4,7 +4,24 @@
 
 ## インストールと実行
 
-必要な環境はWindows 11、NPUドライバー、Ryzen AI Software 1.8.0です。ONNX RuntimeはRyzen AI Softwareに含まれるものを使い、PyPI版で置き換えないでください。
+Windows 11、NPUドライバー、Ryzen AI Software 1.9.0または1.8.0が必要です。1.9.0にはONNX Runtime 1.30、1.8.0には1.27が付属します。使用するSDKのPython環境と実行用DLLをそろえ、ONNX RuntimeをPyPI版で置き換えないでください。
+
+どちらのSDKでも同じモデルを使えます。SDKを切り替えると出力確率が変わり、しきい値に近い質問では判定が変わる場合があります。移行時は以前の環境を残し、実際に使う入力で確認してください。
+
+### Ryzen AI 1.9.0
+
+PowerShellからSDKのPythonを指定します。すでにモデルがある場合はダウンロードを省き、保存先を`--model`に指定してください。
+
+```powershell
+git clone https://github.com/tomhda/d1-2b-ryzen-ai-npu.git
+cd d1-2b-ryzen-ai-npu
+$python = "$env:USERPROFILE\RyzenAI\ryzen-ai-1.9.0\Scripts\python.exe"
+& $python -m pip install -e ".[download]"
+& $python -m d1npu2 download --to C:/models/d1-2B-ryzen-ai-npu
+& $python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image screenshot.png
+```
+
+### Ryzen AI 1.8.0
 
 ```bash
 conda create --clone ryzen-ai-1.8.0 -n d1npu2
@@ -22,7 +39,7 @@ python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image scree
 
 `noul`（はい・いいえ）、`choice`（選択式）、`score`（段階評価）の質問に対応します。1回の推論に最大12問をまとめ、入力長の上限は4096トークンです。画像は1枚まで指定でき、640×384へ自動でサイズを調整します。音声・動画・抽出型の質問には対応していません。
 
-独自の質問は`examples/questions.json`を参考に作成し、次のように指定します。
+独自の質問は`examples/questions.json`を参考に作成し、次のように指定します。上記のPowerShellで1.9.0を使う場合、コマンド先頭の`python`は`& $python`に読み替えてください。
 
 ```bash
 python -m d1npu2 decide --model C:/models/d1-2B-ryzen-ai-npu --state @message.txt --questions questions.json
@@ -34,21 +51,36 @@ python -m d1npu2 decide --model C:/models/d1-2B-ryzen-ai-npu --state @message.tx
 
 `decide`または`screen-check`に`--tiled-attention`を追加すると、CPUで実行するAttentionを小さなブロックに分けます。Pythonからは`D1`に`tiled_attention=True`を指定します。短い入力では遅くなることもあるため、既定では標準の演算を使います。
 
-6層では別の質問を参照できないブロックを省き、残る5層では各ブロックの直前の最大256トークンを再利用します。配布版の言語モデルの構成を照合し、メモリ上で演算を差し替えます。モデルの再変換や画像キャッシュの再生成は不要です。
+6層では別の質問を参照できないブロックを省き、残る5層では各ブロックの直前の最大256トークンを再利用します。この5層は標準演算の丸め順に合わせ、1.8.0では128行、1.9.0では256行ずつ処理します。参照範囲は同じです。同じSDK内で切り替える場合、モデルの再変換や画像キャッシュの再生成は不要です。
 
-Ryzen AI 1.8.0付属のONNX Runtime 1.27と`onnx`を使用します。Windows x64用のDLLは同梱しています。ソースから再ビルドする場合は、MSVCのx64ビルドツールとWindows SDKを用意し、Ryzen AIの環境で`python tools/build_attention.py`を実行してください。
+両方のSDKで同梱のWindows x64用DLLと各SDK付属の`onnx`を使います。共通のDLLをソースから再ビルドする場合は、MSVCのx64ビルドツールとWindows SDKを用意し、Ryzen AI 1.8.0の環境で`python tools/build_attention.py`を実行してください。
 
 ## 実行用データの保存先と再生成
 
-初回に生成する実行用データは、ダウンロードしたモデルとは別に、標準で`%LOCALAPPDATA%/d1npu2`へ保存されます。保存先を変える場合は`--cache-dir`を指定してください。
+画像用の実行データはSDKごとに初回だけ生成します。保存先は`%LOCALAPPDATA%/d1npu2`または`--cache-dir`で指定した場所です。1.8.0の保存先を維持し、1.9.0用はその下の`ryzen-ai-1.9.0`に分けます。SDKを標準の場所（1.8.0は`C:/Program Files/RyzenAI/1.8.0`、1.9.0は`%USERPROFILE%/RyzenAI/1.9.0`）以外に入れた場合は、`--ryzen-ai-dir`でインストール先または`deployment`フォルダを指定できます。
 
-NPU本体・ドライバー・Ryzen AI Softwareを変更した場合は、`--cache-dir`で空の保存先を指定すると、その環境に合った実行用データを生成できます。生成データが不完全、または互換性がないというエラーが表示された場合も同じ操作で再生成してください。モデルを再ダウンロードする必要はありません。エラー時に既存の生成データを自動削除することはありません。
+NPU本体・ドライバーを変更した場合は、`--cache-dir`で空の保存先を指定すると、その環境に合った実行用データを生成できます。生成データが不完全、または互換性がないというエラーが表示された場合も同じ操作で再生成してください。モデルを再ダウンロードする必要はありません。エラー時に既存の生成データを自動削除することはありません。
 
 ## 処理範囲と実測
 
 画像のニューラルネットワーク全体と言語モデルの主な投影演算143個をNPUで処理します。埋め込み、言語モデルの注意機構・畳み込み、画像の前処理にはCPU処理が残ります。NPU使用率100%を意味するものではありません。
 
 1プロセスで1モデルを使用し、複数の要求は順番に処理してください。実行エンジンの終了処理で問題が起こる場合があるため、コマンドは結果をすべて書き出してからプロセスを終了します。Pythonから直接利用する場合の終了方法は[英語版の使用例](../../README.md#use)を参照してください。
+
+### SDK別の処理時間
+
+Ryzen AI 7 PRO 350、32GB、Windows 11、ドライバー32.0.20102.4480で、1画面あたりの処理時間の中央値を測りました。各行は別々の12画面です。同じ画面を2構成で順番に処理し、先に動かす構成を1枚ごとに入れ替えました。言語処理は4スレッド、画像キャッシュを再利用し、プロファイルは無効です。最初の2回を除いて集計しました。24問は12問ずつ2回に分け、3問は付属の画面チェックを使いました。
+
+| 比較 | 24問 | 3問 |
+|---|---:|---:|
+| 標準版同士、1.8.0 → 1.9.0 | 2.270秒 → 2.004秒 | 0.530秒 → 0.474秒 |
+| タイル版同士、1.8.0 → 1.9.0 | 2.238秒 → 2.097秒 | 0.541秒 → 0.489秒 |
+| 1.9.0、標準版 → タイル版 | 2.204秒 → 2.060秒 | 0.496秒 → 0.499秒 |
+| 1.8.0標準版 → 1.9.0タイル版 | 2.536秒 → 2.142秒 | 0.566秒 → 0.500秒 |
+
+1.9.0内の標準版とタイル版は、初回と長文を含む46回の推論すべてで出力ロジットがビット単位で一致しました。SDK間では48画面×24問の1,152判定中1,143件が一致しました。うち12画面は保存済みの1.8.0の結果と比較しています。正解が付いた1,054問では1.8.0が899問、1.9.0が902問正解でした。この差だけで精度向上とは判断できません。
+
+### メモリ使用量とCPUとの比較
 
 24判定の比較試験では、PC全体の物理RAM増分は推論後が2B 4.279GB・3B 4.460GB、推論中が2B 4.265GB・3B 4.427GBでした。測定環境はRyzen AI 7 PRO 350、32GB、Windows 11、Ryzen AI Software 1.8.0です。同じ2画像を3周処理し、実行順を反転させた4ペアを測定しました。両方ともPyTorch・transformers・torchvisionを使わない構成です。
 

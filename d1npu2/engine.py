@@ -1,23 +1,23 @@
 """Fixed-image, packed-question d1-2B inference without ML frameworks."""
 from __future__ import annotations
-import os,pathlib,threading,time
+import pathlib,threading,time
 from .questions import validate_questions,validate_state,format_answer
 
 class D1:
     def __init__(self,model_dir,*,ryzen_ai_dir=None,cache_dir=None,threads=4,profile_dir=None,tiled_attention=False):
         from .inputs import Inputs
-        from .sessions import cache_directory,language_session
+        from .sessions import runtime_paths,language_session
         self.model_dir=pathlib.Path(model_dir).resolve()
         for name in ['model-manifest.json','prompt.py','attention.py','language/model.onnx','vision/vision_encoder_npu.onnx']:
             if not (self.model_dir/name).is_file():raise FileNotFoundError('Model file missing: '+name)
-        self.cache=pathlib.Path(cache_dir or cache_directory()).resolve();self.cache.mkdir(parents=True,exist_ok=True)
+        import onnxruntime as ort
+        deploy,self.cache=runtime_paths(ort.__version__,ryzen_ai_dir,cache_dir)
+        self.cache.mkdir(parents=True,exist_ok=True)
         self.profile_dir=pathlib.Path(profile_dir).resolve() if profile_dir else None
         if self.profile_dir:self.profile_dir.mkdir(parents=True,exist_ok=True)
         self.encoder=Inputs(self.model_dir);self.vision=None;self.vision_info=None;self.lock=threading.Lock();self.last_timing={}
         self._language_calls=0;self._vision_calls=0
         self.tiled_attention=tiled_attention
-        deploy=pathlib.Path(ryzen_ai_dir or os.environ.get('RYZEN_AI_DIR','C:/Program Files/RyzenAI/1.8.0'))
-        if deploy.name.lower()!='deployment':deploy=deploy/'deployment'
         self.language=language_session(self.model_dir/'language',deploy,self.cache/'language',threads,
                                        self.profile_dir/'language' if self.profile_dir else None,
                                        tiled_attention=tiled_attention)
