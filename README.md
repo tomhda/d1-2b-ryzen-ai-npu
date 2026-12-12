@@ -2,7 +2,7 @@
 
 Framework-free runtime for [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) on AMD Ryzen AI 300-series processors (XDNA 2). The language model's main dense projections and the complete vision neural network run on the NPU. Converted model: [Tomoali/d1-2B-ryzen-ai-npu](https://huggingface.co/Tomoali/d1-2B-ryzen-ai-npu).
 
-[日本語](docs/ja/README.md)
+[日本語](docs/ja/README.md) · [How it works and where time goes](docs/how-it-works.md)
 
 d1 returns calibrated probabilities for typed questions without generating text. This runtime supports `noul` (yes/no), `choice` and `score`, with text and at most one image. It packs up to 12 questions per forward pass, uses a 4096-token context and automatically resizes input images to **640×384**. Audio, video and extraction question types are not supported.
 
@@ -66,6 +66,8 @@ In a standalone Python script, after writing all results, use `sys.stdout.flush(
 ### Optional tiled attention
 
 For long inputs or multiple questions, add `--tiled-attention` to `decide` or `screen-check`, or pass `tiled_attention=True` to `D1`. Short inputs can be slower. The standard ONNX Runtime operators remain the default.
+
+On Ryzen AI 1.9.0, tiling cut median time by **6.6%** for 24 questions per screenshot. The three-question preset took about the same time either way. See [how the mask lets the CPU skip work](docs/how-it-works.md#how-tiled-attention-works) and the [paired measurements](#sdk-comparison).
 
 The optional CPU operators skip masked blocks in six question-set layers and reuse up to 256 preceding tokens per tile in five local layers. The runtime checks the original d1-2B language graph and rewrites it in memory. It reuses the same weights and vision cache. NPU projection placement is unchanged.
 

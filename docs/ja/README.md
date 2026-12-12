@@ -2,6 +2,8 @@
 
 [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B)を、AMD Ryzen AI 300シリーズのNPUで実行できます。言語モデルの主な投影演算と画像のニューラルネットワーク全体をNPUで処理し、PyTorch・transformers・torchvisionを使いません。
 
+[English](../../README.md) · [高速化の仕組みと処理時間の内訳](how-it-works.md)
+
 ## インストールと実行
 
 Windows 11、NPUドライバー、Ryzen AI Software 1.9.0または1.8.0が必要です。1.9.0にはONNX Runtime 1.30、1.8.0には1.27が付属します。使用するSDKのPython環境と実行用DLLをそろえ、ONNX RuntimeをPyPI版で置き換えないでください。
@@ -50,6 +52,8 @@ python -m d1npu2 decide --model C:/models/d1-2B-ryzen-ai-npu --state @message.tx
 ## 長文や複数の質問を処理する場合
 
 `decide`または`screen-check`に`--tiled-attention`を追加すると、CPUで実行するAttentionを小さなブロックに分けます。Pythonからは`D1`に`tiled_attention=True`を指定します。短い入力では遅くなることもあるため、既定では標準の演算を使います。
+
+Ryzen AI 1.9.0では、タイル化によって1画面24問の処理時間の中央値が**6.6%短縮**しました。付属の3問ではほぼ同じでした。[どの計算を省けるか](how-it-works.md#タイル化で省ける計算)と[SDK別の実測値](#sdk別の処理時間)を掲載しています。
 
 6層では別の質問を参照できないブロックを省き、残る5層では各ブロックの直前の最大256トークンを再利用します。この5層は標準演算の丸め順に合わせ、1.8.0では128行、1.9.0では256行ずつ処理します。参照範囲は同じです。同じSDK内で切り替える場合、モデルの再変換や画像キャッシュの再生成は不要です。
 
