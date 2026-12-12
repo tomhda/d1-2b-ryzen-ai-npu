@@ -5,3 +5,7 @@ The model files, tokenizer, prompt, media, calibration and packing source downlo
 The generic example image is drawn locally by examples/smoke.py; it contains no third-party screenshot.
 
 AMD Ryzen AI Software and its native execution-provider DLLs are required separately and are not redistributed by this repository.
+
+The optional d1_attention.dll is built from native/packed_attention.cpp using
+the ONNX Runtime C++ headers. The ONNX Runtime MIT license is included in
+d1npu2/bin/win_amd64/LICENSE-onnxruntime.txt.

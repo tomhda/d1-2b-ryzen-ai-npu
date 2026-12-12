@@ -30,6 +30,7 @@ def main(argv=None):
         parser=sub.add_parser(name);parser.add_argument('--model',required=True);parser.add_argument('--image')
         parser.add_argument('--state',default='Inspect the provided browser screenshot.')
         if name=='decide':parser.add_argument('--questions',required=True)
+        parser.add_argument('--tiled-attention',action='store_true',help='Use the optional packed CPU attention operator')
         parser.add_argument('--cache-dir');parser.add_argument('--ryzen-ai-dir');parser.add_argument('--profile-dir');parser.add_argument('--output')
     a=p.parse_args(argv)
     if a.command=='download':
@@ -49,7 +50,8 @@ def main(argv=None):
     if a.output and not pathlib.Path(a.output).parent.is_dir():raise FileNotFoundError('Output directory does not exist')
     NATIVE_STARTED=True
     with native_output_to_stderr():
-        engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir)
+        engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir,
+                  tiled_attention=a.tiled_attention)
         result=engine.decide(state,questions,a.image)
         if a.profile_dir:
             profiles=engine.profiles();(pathlib.Path(a.profile_dir)/'placement.json').write_text(json.dumps(profiles,indent=2),encoding='utf8')

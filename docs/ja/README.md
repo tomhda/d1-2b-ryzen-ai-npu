@@ -30,6 +30,14 @@ python -m d1npu2 decide --model C:/models/d1-2B-ryzen-ai-npu --state @message.tx
 
 `message.txt`はUTF-8で保存してください。画像を加える場合は`--image screenshot.png`、結果をファイルに保存する場合は`--output answers.json`を指定します。NPUへの処理割り当てを確認する場合は`--profile-dir profiles`を指定できます。
 
+## 長文や複数の質問を処理する場合
+
+`decide`または`screen-check`に`--tiled-attention`を追加すると、CPUで実行するAttentionを小さなブロックに分けます。Pythonからは`D1`に`tiled_attention=True`を指定します。短い入力では遅くなることもあるため、既定では標準の演算を使います。
+
+6層では別の質問を参照できないブロックを省き、残る5層では各ブロックの直前の最大256トークンを再利用します。配布版の言語モデルの構成を照合し、メモリ上で演算を差し替えます。モデルの再変換や画像キャッシュの再生成は不要です。
+
+Ryzen AI 1.8.0付属のONNX Runtime 1.27と`onnx`を使用します。Windows x64用のDLLは同梱しています。ソースから再ビルドする場合は、MSVCのx64ビルドツールとWindows SDKを用意し、Ryzen AIの環境で`python tools/build_attention.py`を実行してください。
+
 ## 実行用データの保存先と再生成
 
 初回に生成する実行用データは、ダウンロードしたモデルとは別に、標準で`%LOCALAPPDATA%/d1npu2`へ保存されます。保存先を変える場合は`--cache-dir`を指定してください。

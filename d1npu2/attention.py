@@ -1,0 +1,78 @@
+"""Optional tiled CPU attention for the released Ryzen AI 1.8 d1-2B graph."""
+from hashlib import sha256
+from pathlib import Path
+
+DOMAIN = "d1npu2.cpu"
+LIBRARY = Path(__file__).resolve().parent / "bin/win_amd64/d1_attention.dll"
+# The rewrite removes the model's mask construction and expanded K/V paths.
+# Pin the small ONNX protobuf (not the external weights) so a different mask
+# or a future export can never silently acquire these semantics.
+GRAPH_SHA256 = "572a0b282effb8d78e225a613d91c0bea49b9cb1c7b2edcc8c41e8c0cc191426"
+TILE_ROWS = 128
+
+
+def rewrite(data):
+    if sha256(data).hexdigest() != GRAPH_SHA256:
+        raise ValueError("Tiled attention requires the original d1-2B 1.8.0 language graph")
+    import onnx
+    from onnx import helper
+
+    model = onnx.load_model_from_string(data)
+    graph = model.graph
+    by_output = {out: node for node in graph.node for out in node.output if out}
+
+    # Bypass only Reshape -> Expand -> Reshape. Keep both rotary embeddings.
+    def shared(name):
+        for op in ("Reshape", "Expand", "Reshape"):
+            node = by_output[name]
+            if node.op_type != op:
+                raise ValueError("Unexpected d1-2B key/value expansion")
+            name = node.input[0]
+        return name
+
+    full = windows = 0
+    for node in graph.node:
+        if node.op_type == "MultiHeadAttention":
+            q, k, v = node.input[:3]
+            node.CopyFrom(helper.make_node(
+                "PackedAttention", [q, shared(k), shared(v), "question_ids", "attention_mask"],
+                list(node.output), name=node.name + "/packed", domain=DOMAIN, tile_size=TILE_ROWS))
+            full += 1
+        elif node.op_type == "GroupQueryAttention":
+            # The pinned prefill graph supplies empty past caches. The operator
+            # checks that attention_mask is all ones and derives lengths from S.
+            node.CopyFrom(helper.make_node(
+                "WindowAttention", [*node.input[:3], "attention_mask"], list(node.output),
+                name=node.name + "/window", domain=DOMAIN, tile_size=128))
+            windows += 1
+    if (full, windows) != (6, 5):
+        raise ValueError("Expected six set and five window attention layers")
+    model.opset_import.append(helper.make_opsetid(DOMAIN, 1))
+
+    # Only keep nodes that still feed graph outputs, including the five
+    # pairs of exported present keys/values.
+    live = {value.name for value in graph.output}
+    retained = []
+    for node in reversed(graph.node):
+        if any(name in live for name in node.output):
+            retained.append(node)
+            live.update(name for name in node.input if name)
+    del graph.node[:]
+    graph.node.extend(reversed(retained))
+    for items in (graph.initializer, graph.value_info):
+        kept = [item for item in items if item.name in live]
+        del items[:]
+        items.extend(kept)
+    return model
+
+
+def prepare(path, options):
+    if not LIBRARY.is_file():
+        raise FileNotFoundError("Run tools/build_attention.py before enabling tiled attention")
+    import onnxruntime as ort
+    if not ort.__version__.startswith("1.27."):
+        raise RuntimeError("Tiled attention requires the ONNX Runtime 1.27 build from Ryzen AI 1.8.0")
+    model = rewrite(path.read_bytes())
+    options.add_session_config_entry("session.model_external_initializers_file_folder_path", str(path.parent))
+    options.register_custom_ops_library(str(LIBRARY))
+    return model.SerializeToString()

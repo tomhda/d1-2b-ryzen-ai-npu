@@ -44,6 +44,14 @@ Use one model instance per process and serialize requests. Native providers can 
 
 In a standalone Python script, after writing all results, use `sys.stdout.flush(); sys.stderr.flush(); os._exit(0)` (import `sys` and `os` first) to avoid native interpreter teardown.
 
+### Optional tiled attention
+
+For long inputs or multiple questions, add `--tiled-attention` to `decide` or `screen-check`, or pass `tiled_attention=True` to `D1`. Short inputs can be slower. The standard ONNX Runtime operators remain the default.
+
+The optional CPU operators skip masked blocks in six question-set layers and reuse up to 256 preceding tokens per tile in five local layers. The runtime checks the original d1-2B language graph and rewrites it in memory. It reuses the same weights and vision cache. NPU projection placement is unchanged.
+
+Use the released model with Ryzen AI 1.8.0, its ONNX Runtime 1.27 and the SDK's `onnx` package. The Windows x64 DLL is included. To rebuild it from this checkout, run `python tools/build_attention.py` in the SDK environment with MSVC x64 Build Tools and a Windows SDK installed. Run `python -m unittest discover -s tests -v` to compare the CPU operators. Set `D1_2B_MODEL` to the model directory for the graph test and `D1_2B_TEST_MAX=1` for the 4096-token reference test.
+
 ### First image setup
 
 When you process an image for the first time, the application automatically generates the data needed to run the vision model on your NPU. This can take about 10 minutes. Later runs automatically reuse the saved data, so you can continue using the same commands.

@@ -4,7 +4,7 @@ import os,pathlib,threading,time
 from .questions import validate_questions,validate_state,format_answer
 
 class D1:
-    def __init__(self,model_dir,*,ryzen_ai_dir=None,cache_dir=None,threads=4,profile_dir=None):
+    def __init__(self,model_dir,*,ryzen_ai_dir=None,cache_dir=None,threads=4,profile_dir=None,tiled_attention=False):
         from .inputs import Inputs
         from .sessions import cache_directory,language_session
         self.model_dir=pathlib.Path(model_dir).resolve()
@@ -15,9 +15,12 @@ class D1:
         if self.profile_dir:self.profile_dir.mkdir(parents=True,exist_ok=True)
         self.encoder=Inputs(self.model_dir);self.vision=None;self.vision_info=None;self.lock=threading.Lock();self.last_timing={}
         self._language_calls=0;self._vision_calls=0
+        self.tiled_attention=tiled_attention
         deploy=pathlib.Path(ryzen_ai_dir or os.environ.get('RYZEN_AI_DIR','C:/Program Files/RyzenAI/1.8.0'))
         if deploy.name.lower()!='deployment':deploy=deploy/'deployment'
-        self.language=language_session(self.model_dir/'language',deploy,self.cache/'language',threads,self.profile_dir/'language' if self.profile_dir else None)
+        self.language=language_session(self.model_dir/'language',deploy,self.cache/'language',threads,
+                                       self.profile_dir/'language' if self.profile_dir else None,
+                                       tiled_attention=tiled_attention)
 
     def prepare_vision(self):
         from .sessions import vision_session
@@ -66,7 +69,12 @@ class D1:
                 if provider:counts[provider]+=1;ops[provider+'::'+args.get('op_name','')]+=1
             result[name]={'path':path,'events':dict(counts),'operators':dict(ops)}
         if self.vision is not None and result['vision']['events']!={'VitisAIExecutionProvider':self._vision_calls}:raise RuntimeError('Vision CPU fallback or NPU execution count mismatch')
-        actual=sum(count for op,count in result['language']['operators'].items() if op.endswith('::MatMulNBitsBf'))
+        operators=result['language']['operators']
+        actual=operators.get('RyzenAILightExecutionProvider::MatMulNBitsBf',0)
         result['language']['npu_projection_events']={'actual':actual,'expected':143*self._language_calls}
         if actual!=143*self._language_calls or not actual:raise RuntimeError('Language NPU execution count mismatch')
+        if self.tiled_attention:
+            for name,layers in [('PackedAttention',6),('WindowAttention',5)]:
+                if operators.get('CPUExecutionProvider::'+name,0)!=layers*self._language_calls:
+                    raise RuntimeError(name+' execution count mismatch')
         return result

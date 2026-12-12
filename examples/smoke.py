@@ -3,7 +3,8 @@ import argparse,json,os,pathlib,sys,time
 from PIL import Image,ImageDraw
 from d1npu2 import D1
 
-p=argparse.ArgumentParser();p.add_argument('--model',required=True);p.add_argument('--cache-dir',required=True);p.add_argument('--output',required=True);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--model',required=True);p.add_argument('--cache-dir',required=True);p.add_argument('--output',required=True)
+p.add_argument('--tiled-attention',action='store_true');a=p.parse_args()
 out=pathlib.Path(a.output);out.parent.mkdir(parents=True,exist_ok=True)
 picture=Image.new('RGB',(800,480),'white');draw=ImageDraw.Draw(picture)
 draw.rectangle((0,0,800,70),fill='#244b74');draw.text((30,25),'EXAMPLE PORTAL',fill='white')
@@ -14,7 +15,8 @@ picture.save(out.with_suffix('.png'))
 questions={'login':{'type':'noul','instructions':'Does the image show a sign-in form?'},
  'kind':{'type':'choice','instructions':'What kind of page is shown?','criteria':{'sign_in':'A sign-in page','article':'A news article','map':'A map'}},
  'urgency':{'type':'score','instructions':'How urgent is the message?','criteria':['low','medium','high']}}
-t=time.perf_counter();engine=D1(a.model,cache_dir=a.cache_dir,profile_dir=out.parent/(out.stem+'-profiles'))
+t=time.perf_counter();engine=D1(a.model,cache_dir=a.cache_dir,profile_dir=out.parent/(out.stem+'-profiles'),
+                              tiled_attention=a.tiled_attention)
 engine.prepare_vision();ready=time.perf_counter()-t;print('READY',ready,flush=True)
 answers=[]
 for _ in range(2):answers.append(engine.decide('Inspect this example sign-in page.',questions,picture))

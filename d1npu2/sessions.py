@@ -28,7 +28,7 @@ def complete_context(root,identity):
     record={'format_version':1,'identity':identity,'files':{file.relative_to(root).as_posix():hashlib.sha256(file.read_bytes()).hexdigest() for file in files}}
     temporary=root/'complete.json.tmp';temporary.write_text(json.dumps(record,indent=2),encoding='utf8');temporary.replace(root/'complete.json')
 
-def language_session(model,deployment,cache,threads=4,profile=None):
+def language_session(model,deployment,cache,threads=4,profile=None,*,tiled_attention=False):
     import onnxruntime as ort
     model,deployment,cache=map(pathlib.Path,(model,deployment,cache));dll=deployment/'onnxruntime_providers_ryzenai.dll'
     if not dll.is_file():raise FileNotFoundError('Install Ryzen AI Software 1.8.0 or set --ryzen-ai-dir')
@@ -48,7 +48,11 @@ def language_session(model,deployment,cache,threads=4,profile=None):
     cache.mkdir(parents=True,exist_ok=True)
     # Generated transaction bins are distributed with the language model.
     so.add_session_config_entry('dd_cache',str(model/'cache'));so.register_custom_ops_library(str(dll))
-    return ort.InferenceSession(str(model/'model.onnx'),so)
+    graph=model/'model.onnx'
+    if tiled_attention:
+        from .attention import prepare
+        return ort.InferenceSession(prepare(graph,so),so)
+    return ort.InferenceSession(str(graph),so)
 
 def vision_session(model,cache,profile=None):
     import onnxruntime as ort
