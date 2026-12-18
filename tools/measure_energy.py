@@ -3,6 +3,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
+import math
 import os
 from pathlib import Path
 from statistics import median
@@ -54,7 +55,7 @@ class PowerMeter:
         check(self.pdh.PdhCollectQueryData(self.query))
         self.begin = perf_counter()
 
-    def finish(self):
+    def finish(self, *, active=False):
         check(self.pdh.PdhCollectQueryData(self.query))
         seconds = perf_counter() - self.begin
         watts = {}
@@ -64,7 +65,17 @@ class PowerMeter:
             if v.status not in (0, 1):
                 raise ValueError(f"Invalid {name} counter status {v.status}")
             watts[name] = v.value / 1000  # mW
+        validate_power(watts, active=active)
         return seconds, watts
+
+
+def validate_power(watts, *, active):
+    # PDH can return success and zero for frozen counters during Modern Standby.
+    for name, value in watts.items():
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid {name} power reading: {value}")
+    if watts["System"] == 0 or (active and watts["NPU"] == 0):
+        raise RuntimeError("No energy recorded. Wake the PC and check the System and NPU counters.")
 
 
 def power_mode():
@@ -114,7 +125,7 @@ def measure(args):
             if reference[j] is not None and answer != reference[j]:
                 raise RuntimeError(f"Result changed for image {j + 1}")
             reference[j] = answer
-        seconds, watts = meter.finish()
+        seconds, watts = meter.finish(active=True)
     if power_mode() != mode:
         raise RuntimeError("NPU power mode changed during the measurement")
     return dict(onnxruntime=ort.__version__, mode=mode, tiled_attention=args.tiled_attention,
@@ -122,7 +133,8 @@ def measure(args):
                 questions_per_screen=len(questions), screens=count,
                 idle_s=idle_s, idle_w=idle_w, window_s=seconds, average_w=watts,
                 median_ms=median(timings) * 1000,
-                system_j_per_screen=watts["System"] * seconds / count)
+                system_j_per_screen=watts["System"] * seconds / count,
+                npu_j_per_screen=watts["NPU"] * seconds / count)
 
 
 def main():

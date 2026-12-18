@@ -73,6 +73,52 @@ On the same Windows PC with NPU Turbo and eight CPU threads, we ran the 123-toke
 
 With all four inputs shuffled as above, the 128-row build measured **57.67 ms** for short text over 60 calls. The three run medians were 56.58, 57.69 and 57.91 ms. The remaining medians were 167.13 ms for 676 tokens, 256.43 ms for 1,244 tokens and 194.36 ms for the image. These three inputs use the existing 512-row path. Differences between runs on that path do not measure the benefit of the short kernel.
 
+## Energy per request
+
+For three questions on short text in Turbo, the 128-row build used **38.9% less system energy and 28.2% less NPU energy per request** than the 512-row build. Both builds used the same BFP16 weights. We ran the builds in the order 512, 128, 128, 512 with 48 warmups and 256 measured requests per run. This sustained test ran separately from the latency test above.
+
+| Text kernel | Median (ms) | System (W) | NPU (W) | System (J/request) | NPU (J/request) |
+|---|---:|---:|---:|---:|---:|
+| 512 rows | 100.76 | 33.28 | 0.55 | 3.36 | 0.055 |
+| 128 rows | 61.03 | 33.65 | 0.65 | 2.06 | 0.040 |
+
+### Short text with three questions (123 tokens)
+
+| NPU mode | Median (ms) | System (W) | NPU (W) | System (J/request) | NPU (J/request) |
+|---|---:|---:|---:|---:|---:|
+| Default | 65.14 | 38.80 | 0.88 | 2.56 | 0.058 |
+| Powersaver | 97.36 | 37.18 | 0.62 | 3.64 | 0.061 |
+| Balanced | 77.95 | 38.70 | 0.77 | 3.00 | 0.060 |
+| Performance | 77.01 | 36.46 | 0.60 | 2.83 | 0.046 |
+| Turbo | 59.82 | 35.92 | 0.66 | 2.17 | 0.040 |
+
+### Image with four questions (431 tokens)
+
+| NPU mode | Median (ms) | System (W) | NPU (W) | System (J/request) | NPU (J/request) |
+|---|---:|---:|---:|---:|---:|
+| Default | 247.75 | 41.08 | 0.65 | 9.93 | 0.156 |
+| Powersaver | 316.86 | 40.01 | 0.57 | 12.69 | 0.182 |
+| Balanced | 249.60 | 38.03 | 0.49 | 9.50 | 0.122 |
+| Performance | 249.08 | 36.27 | 0.47 | 9.07 | 0.118 |
+| Turbo | 218.60 | 35.65 | 0.48 | 7.86 | 0.105 |
+
+Turbo had the lowest system energy per request across the two passes, using 15.5% less than Default for text and 20.9% less for images. System power varied over time. In Default, an image request used 11.52 J on the first pass and 8.35 J on the second. The differences also reflect changes in system load and power over the run.
+
+### Measurement and reproduction
+
+We used a Ryzen AI 7 PRO 350 on Windows 11 with AC power, driver 32.0.20102.4480 and eight CPU threads. The five-mode test used the v0.2.0 prebuilt runtime with 128 rows for short text and 512 for the image. Each image request resized the input to 640×512 and processed all 1,280 patches again.
+
+One request is one `decide()` call for all questions in a [synthetic example](../examples/benchmark_fastflow.py). With the model loaded, we measured six seconds at idle per mode. We ran 48 warmups followed by 256 text requests and 12 warmups followed by 64 image requests. The second pass reversed both the modes and the order of the inputs. Answers and probabilities matched the release benchmark.
+
+For each [measurement window](fastflow-energy.json), we multiplied the average power reported by Windows Energy Meter by elapsed seconds. We summed both runs and divided by the total request count. Watts are time-weighted averages and latencies are pooled medians. System energy includes the NPU and other applications. We kept idle power (6.2–11.6 W) in the totals. The [SDK measurements](how-it-works.md#energy-per-screen) used different images and questions.
+
+The [measurement script](../tools/measure_fastflow_energy.py) keeps the current NPU mode. Run from the repository root. For the second pass, add `--reverse` and choose a new output file. For the kernel comparison, use `--short-only` on both builds. If the counters stop updating during Modern Standby, wake the PC and repeat the test.
+
+```powershell
+$env:FLM_PREFILL_THREADS = "8"
+python -m tools.measure_fastflow_energy --model $prompt --fastflow $ff --output energy.json
+```
+
 ## Reuse one session
 
 ```python

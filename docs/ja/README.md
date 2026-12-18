@@ -4,7 +4,7 @@
 
 [English](../../README.md) · [高速化の仕組みと処理時間の内訳](how-it-works.md)
 
-[FastFlowLM実験版](fastflow.md)では専用のBFP16重みを使い、WindowsのXRT経由で実行します。[画像特徴の再利用や解像度の指定、質問の区切りの自動調整](fastflow.md#画像と質問の設定)に対応しています。[Windows用のビルド済み版](fastflow.md#準備と実行)は、質問を含めて128トークン以下の1組に[短文用カーネル](fastflow.md#短文用の128行npuカーネル)を使います。SDK版と判定が変わる場合があります。
+[FastFlowLM実験版](fastflow.md)では専用のBFP16重みを使い、WindowsのXRT経由で実行します。[画像特徴の再利用や解像度の指定、質問の区切りの自動調整](fastflow.md#画像と質問の設定)に対応しています。[Windows用のビルド済み版](fastflow.md#準備と実行)は、質問を含めて128トークン以下の1組に[短文用カーネル](fastflow.md#短文用の128行npuカーネル)を使います。SDK版と判定が変わる場合があります。[短文と画像の電力量を5つのNPUモードで比較](fastflow.md#1件あたりの電力量)しました。
 
 ## インストールと実行
 
