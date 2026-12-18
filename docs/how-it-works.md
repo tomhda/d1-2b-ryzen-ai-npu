@@ -4,6 +4,8 @@
 
 On Ryzen AI 1.9.0, try `--tiled-attention --packed-projections` for multi-question requests. With 24 questions per screenshot, packing cut median latency from 1.682 s to 1.478 s compared with tiling plus fused SwiGLU. All 816 answers and their probabilities matched in this test.
 
+The [FastFlowLM backend](fastflow.md) also runs attention on the NPU. It can submit two independent question sets together and uses a separate set of weights. The measurements below refer to the SDK backend.
+
 ## What runs where
 
 [`D1.decide`](../d1npu2/engine.py) encodes the image once, then passes its features to the language model with up to 12 questions at a time. A request with one screenshot and 24 questions takes one vision pass and two language passes.

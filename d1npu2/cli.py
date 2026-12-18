@@ -34,6 +34,7 @@ def main(argv=None):
         parser.add_argument('--fused-swiglu',action='store_true',help='Fuse MLP activation and BF16 casts on the CPU')
         parser.add_argument('--packed-projections',action='store_true',
                             help='Combine gate/up and K/Q/V on Ryzen AI 1.9.0 (includes fused SwiGLU)')
+        parser.add_argument('--fastflow',metavar='DIR',help='Use the experimental FastFlowLM runtime and its separate d1 weights')
         parser.add_argument('--cache-dir');parser.add_argument('--ryzen-ai-dir');parser.add_argument('--profile-dir');parser.add_argument('--output')
     a=p.parse_args(argv)
     if a.command=='download':
@@ -41,6 +42,9 @@ def main(argv=None):
         options={'local_dir':a.to}
         if a.revision:options['revision']=a.revision
         snapshot_download(REPO_ID,**options);print('Downloaded '+REPO_ID,flush=True);return False
+    if a.fastflow is not None and (not a.fastflow or a.tiled_attention or a.fused_swiglu or a.packed_projections
+                                  or a.cache_dir or a.ryzen_ai_dir or a.profile_dir):
+        p.error('--fastflow requires a runtime directory and cannot use Ryzen AI SDK flags')
     from .engine import D1
     if a.command=='screen-check':
         if not a.image:p.error('screen-check requires --image')
@@ -53,12 +57,17 @@ def main(argv=None):
     if a.output and not pathlib.Path(a.output).parent.is_dir():raise FileNotFoundError('Output directory does not exist')
     NATIVE_STARTED=True
     with native_output_to_stderr():
-        engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir,
-                  tiled_attention=a.tiled_attention,fused_swiglu=a.fused_swiglu,
-                  packed_projections=a.packed_projections)
-        result=engine.decide(state,questions,a.image)
-        if a.profile_dir:
-            profiles=engine.profiles();(pathlib.Path(a.profile_dir)/'placement.json').write_text(json.dumps(profiles,indent=2),encoding='utf8')
+        if a.fastflow is not None:
+            from .fastflow import FastFlowD1
+            with FastFlowD1(a.model,a.fastflow) as engine:
+                result=engine.decide(state,questions,a.image)
+        else:
+            engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir,
+                      tiled_attention=a.tiled_attention,fused_swiglu=a.fused_swiglu,
+                      packed_projections=a.packed_projections)
+            result=engine.decide(state,questions,a.image)
+            if a.profile_dir:
+                profiles=engine.profiles();(pathlib.Path(a.profile_dir)/'placement.json').write_text(json.dumps(profiles,indent=2),encoding='utf8')
     text=json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)
     if a.output:pathlib.Path(a.output).write_text(text+'\n',encoding='utf8')
     print(text,flush=True);return True

@@ -4,6 +4,8 @@
 
 [English](../../README.md) · [高速化の仕組みと処理時間の内訳](how-it-works.md)
 
+[FastFlowLM実験版](fastflow.md)では専用のBFP16重みを使い、WindowsのXRT経由で実行します。ウォームアップ後の1画面24問は中央値526 msでした。SDK版と判定が変わる場合があります。
+
 ## インストールと実行
 
 Windows 11、NPUドライバー、Ryzen AI Software 1.9.0または1.8.0が必要です。1.9.0にはONNX Runtime 1.30、1.8.0には1.27が付属します。使用するSDKのPython環境と実行用DLLをそろえ、ONNX RuntimeをPyPI版で置き換えないでください。
