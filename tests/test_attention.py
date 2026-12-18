@@ -33,6 +33,7 @@ class GraphTests(unittest.TestCase):
         engine = D1.__new__(D1)
         engine.vision = None
         engine.tiled_attention = True
+        engine.fused_swiglu = False
         engine._language_calls = 1
         with TemporaryDirectory() as root:
             engine.profile_dir = Path(root)
@@ -55,6 +56,13 @@ class GraphTests(unittest.TestCase):
                 record([(npu, "MatMulNBitsBf", 143), *[item for item in layers if item != missing]])
                 with self.assertRaisesRegex(RuntimeError, missing[1]):
                     engine.profiles()
+            engine.fused_swiglu = True
+            for provider, count in ((cpu, 0), (cpu, 23), (npu, 24)):
+                record([(npu, "MatMulNBitsBf", 143), *layers, (provider, "SwiGLU", count)])
+                with self.assertRaisesRegex(RuntimeError, "SwiGLU"):
+                    engine.profiles()
+            record([(npu, "MatMulNBitsBf", 143), *layers, (cpu, "SwiGLU", 24)])
+            engine.profiles()
 
     @unittest.skipUnless(os.environ.get("D1_2B_MODEL"), "Set D1_2B_MODEL to the released model directory")
     def test_rewrite_keeps_external_weights_and_outputs(self):

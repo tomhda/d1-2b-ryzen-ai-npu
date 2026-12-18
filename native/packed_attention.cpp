@@ -10,6 +10,8 @@
 #include <onnxruntime_cxx_api.h>
 #include <stdexcept>
 #include <vector>
+#include <intrin.h>
+#include "swiglu.h"
 
 namespace {
 constexpr int D = 128, H = 16, G = 4;
@@ -301,18 +303,19 @@ RegisterCustomOps(OrtSessionOptions *opts, const OrtApiBase *base) {
     auto *api = base->GetApi(ORT_API_VERSION);
     if (!api)
         return base->GetApi(1)->CreateStatus(ORT_FAIL,
-                                             "Rebuild attention against this ONNX Runtime version");
+                                             "Rebuild CPU operators against this ONNX Runtime version");
     Ort::InitApi(api);
     try {
         static Op<false> packed;
         static Op<true> window;
+        static SwiGLUOp swiglu;
         static Ort::CustomOpDomain dom("d1npu2.cpu");
         static std::once_flag init;
-        std::call_once(init, [] { dom.Add(&packed); dom.Add(&window); });
+        std::call_once(init, [] { dom.Add(&packed); dom.Add(&window); dom.Add(&swiglu); });
         return api->AddCustomOpDomain(opts, dom);
     } catch (const std::exception &e) {
         return api->CreateStatus(ORT_FAIL, e.what());
     } catch (...) {
-        return api->CreateStatus(ORT_FAIL, "Cannot register CPU attention");
+        return api->CreateStatus(ORT_FAIL, "Cannot register CPU operators");
     }
 }

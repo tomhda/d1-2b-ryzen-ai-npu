@@ -31,6 +31,7 @@ def main(argv=None):
         parser.add_argument('--state',default='Inspect the provided browser screenshot.')
         if name=='decide':parser.add_argument('--questions',required=True)
         parser.add_argument('--tiled-attention',action='store_true',help='Use the optional packed CPU attention operator')
+        parser.add_argument('--fused-swiglu',action='store_true',help='Fuse MLP activation and BF16 casts on the CPU')
         parser.add_argument('--cache-dir');parser.add_argument('--ryzen-ai-dir');parser.add_argument('--profile-dir');parser.add_argument('--output')
     a=p.parse_args(argv)
     if a.command=='download':
@@ -51,7 +52,7 @@ def main(argv=None):
     NATIVE_STARTED=True
     with native_output_to_stderr():
         engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir,
-                  tiled_attention=a.tiled_attention)
+                  tiled_attention=a.tiled_attention,fused_swiglu=a.fused_swiglu)
         result=engine.decide(state,questions,a.image)
         if a.profile_dir:
             profiles=engine.profiles();(pathlib.Path(a.profile_dir)/'placement.json').write_text(json.dumps(profiles,indent=2),encoding='utf8')

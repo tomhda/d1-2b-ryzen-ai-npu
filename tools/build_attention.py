@@ -1,4 +1,4 @@
-"""Build the d1-2B packed attention operator with the Ryzen AI 1.8.0 SDK."""
+"""Build the d1-2B attention and SwiGLU operators with the Ryzen AI 1.8.0 SDK."""
 
 import os
 from pathlib import Path

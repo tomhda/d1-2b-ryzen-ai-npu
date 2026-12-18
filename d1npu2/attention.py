@@ -1,4 +1,4 @@
-"""Optional tiled CPU attention for the released d1-2B graph."""
+"""Optional CPU operators for the released d1-2B graph."""
 from hashlib import sha256
 from pathlib import Path
 
@@ -21,16 +21,9 @@ def window_tile_rows(version):
     raise RuntimeError("Tiled attention requires Ryzen AI 1.8.0 or 1.9.0")
 
 
-def rewrite(data):
-    if sha256(data).hexdigest() != GRAPH_SHA256:
-        raise ValueError("Tiled attention requires the original d1-2B language graph")
-    import onnx
-    import onnxruntime as ort
+def _tile_attention(graph, window_rows):
     from onnx import helper
 
-    window_rows = window_tile_rows(ort.__version__)
-    model = onnx.load_model_from_string(data)
-    graph = model.graph
     by_output = {out: node for node in graph.node for out in node.output if out}
 
     # Bypass only Reshape -> Expand -> Reshape. Keep both rotary embeddings.
@@ -59,6 +52,23 @@ def rewrite(data):
             windows += 1
     if (full, windows) != (6, 5):
         raise ValueError("Expected six set and five window attention layers")
+
+
+def rewrite(data, *, tiled_attention=True, fused_swiglu=False):
+    if sha256(data).hexdigest() != GRAPH_SHA256:
+        raise ValueError("Optional CPU operators require the original d1-2B language graph")
+    import onnx
+    import onnxruntime as ort
+    from onnx import helper
+
+    model = onnx.load_model_from_string(data)
+    graph = model.graph
+    if fused_swiglu:
+        from .swiglu import fuse
+        fuse(graph, DOMAIN)
+
+    if tiled_attention:
+        _tile_attention(graph, window_tile_rows(ort.__version__))
     model.opset_import.append(helper.make_opsetid(DOMAIN, 1))
 
     # Only keep nodes that still feed graph outputs, including the five
@@ -78,10 +88,10 @@ def rewrite(data):
     return model
 
 
-def prepare(path, options):
+def prepare(path, options, *, tiled_attention=True, fused_swiglu=False):
     if not LIBRARY.is_file():
-        raise FileNotFoundError("Run tools/build_attention.py before enabling tiled attention")
-    model = rewrite(path.read_bytes())
+        raise FileNotFoundError("Run tools/build_attention.py before enabling optional CPU operators")
+    model = rewrite(path.read_bytes(), tiled_attention=tiled_attention, fused_swiglu=fused_swiglu)
     options.add_session_config_entry("session.model_external_initializers_file_folder_path", str(path.parent))
     options.register_custom_ops_library(str(LIBRARY))
     return model.SerializeToString()

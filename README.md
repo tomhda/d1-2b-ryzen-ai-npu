@@ -75,6 +75,12 @@ Both SDKs use the included Windows x64 DLL and their own `onnx` package. To pres
 
 To rebuild the shared DLL, run `python tools/build_attention.py` in the **1.8.0** environment with MSVC x64 Build Tools and a Windows SDK installed. Run `python -m unittest discover -s tests -v` in either SDK to compare the CPU operators. Set `D1_2B_MODEL` to the model directory for the graph test and `D1_2B_TEST_MAX=1` for the 4096-token reference test.
 
+### Optional fused SwiGLU
+
+Add `--fused-swiglu` to `decide` or `screen-check`, or pass `fused_swiglu=True` to `D1`. You can use this independently or together with `--tiled-attention`. It requires the included DLL, the SDK's `onnx` package and AVX-512F/BW on the CPU. Both options default to off.
+
+The [fused CPU operator](docs/how-it-works.md#fused-swiglu) combines the activation, multiplication and three type conversions in each of 24 layers. All 143 language projections still run on the NPU. No model download or cache rebuild is needed. On Ryzen AI 1.9.0 with tiling enabled, fusion reduced median time by **14.4% for 24 questions** and **12.2% for three questions**. See [energy per screen across five NPU modes](docs/how-it-works.md#energy-per-screen).
+
 ### First image setup
 
 When you process an image for the first time, the application automatically generates the data needed to run the vision model on your NPU. This can take about 10 minutes. Later runs automatically reuse the saved data, so you can continue using the same commands.
@@ -101,6 +107,7 @@ Median seconds per screenshot on a Ryzen AI 7 PRO 350, 32 GB RAM, Windows 11, dr
 | Tiled, 1.8.0 → 1.9.0 | 2.238 → 2.097 | 0.541 → 0.489 |
 | 1.9.0, standard → tiled | 2.204 → 2.060 | 0.496 → 0.499 |
 | 1.8.0 standard → 1.9.0 tiled | 2.536 → 2.142 | 0.566 → 0.500 |
+| 1.9.0, tiled → tiled + fused SwiGLU | 2.280 → 1.951 | 0.577 → 0.507 |
 
 On 1.9.0, standard and tiled logits matched bit for bit on all 46 forward passes in their paired run, including warm-ups and long text. Across SDKs, 1,143 of 1,152 decisions agreed on the 48 screenshots with 24 questions each. The comparison used saved 1.8.0 results for 12 of the screens. Of 1,054 labeled decisions, 899 were correct on 1.8.0 and 902 on 1.9.0. This small difference does not establish an accuracy improvement.
 
