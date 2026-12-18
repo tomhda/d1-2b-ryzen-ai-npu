@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #include <filesystem>
 #include <fstream>
@@ -10,7 +11,11 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef D1_SOURCE_HOST
+#include "models/d1/d1_npu.hpp"
+#else
 #include "models/d1/flm/aie2p/d1_npu.hpp"
+#endif
 
 namespace {
 constexpr int width = 2048;
@@ -69,6 +74,37 @@ API int d1_prepare_vision(Session* s, const char* path) try {
     s->engine.load_vision(path);
     return 0;
 } ON_ERROR(-1)
+
+// Pack the same RGB snapshot used for the cache key directly into the vision input.
+// The Python lookup table supplies the exact normalized bfloat16 bits.
+API int d1_pack_rgb(const uint8_t* rgb, int bytes, int w, int h, const uint16_t* lut,
+                    uint16_t* out, int count) {
+    const auto pixels = static_cast<int64_t>(w) * h;
+    if (!rgb || !lut || !out || w <= 0 || h <= 0 || w % 32 || h % 32 ||
+        pixels < 65536 || pixels > 1638400 || bytes != 3 * pixels || count != 6 * pixels)
+        return -1;
+    for (int by = 0; by < h; by += 32) {
+        for (int bx = 0; bx < w; bx += 32) {
+            for (int patch = 0; patch < 4; ++patch) {
+                const int origin = (by + (patch / 2) * 16) * w + bx + (patch % 2) * 16;
+                for (int y = 0; y < 16; ++y) {
+                    const uint8_t* row = rgb + 3 * (origin + y * w);
+                    for (int x = 0; x < 16; ++x) {
+                        const int i = 16 * y + x;
+                        out[i] = lut[row[3 * x]];
+                        out[512 + i] = lut[row[3 * x + 1]];
+                        out[1024 + i] = lut[row[3 * x + 2]];
+                    }
+                }
+                for (int c = 0; c < 3; ++c) {
+                    std::memcpy(out + 256, out, 256 * sizeof(uint16_t));
+                    out += 512;
+                }
+            }
+        }
+    }
+    return 0;
+}
 
 API int d1_encode_image_grid(Session* s, const uint16_t* pixels, int count, int gh, int gw) try {
     require(s && pixels && gh >= 2 && gw >= 2 && gh % 2 == 0 && gw % 2 == 0);

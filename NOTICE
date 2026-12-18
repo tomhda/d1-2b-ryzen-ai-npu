@@ -4,8 +4,16 @@ The model files, tokenizer, prompt, media, calibration and packing source downlo
 
 The generic example image is drawn locally by examples/smoke.py; it contains no third-party screenshot.
 
-AMD Ryzen AI Software and its native execution-provider DLLs are required separately and are not redistributed by this repository.
+The default backend requires a separate installation of AMD Ryzen AI Software and its native execution-provider DLLs.
 
 The optional d1_attention.dll is built from native/packed_attention.cpp using
 the ONNX Runtime C++ headers. The ONNX Runtime MIT license is included in
 d1npu2/bin/win_amd64/LICENSE-onnxruntime.txt.
+
+The optional Windows FastFlowLM backend is based on ROCm/FastFlowLM
+(f7680d64e5552c005ae5a3308706303f95a4425e). Modifications include a Python
+bridge, vectorized host operations and a 128-row d1 kernel. The prebuilt
+archive includes FastFlowLM's THIRD_PARTY_NOTICES.txt, with the AMD MIT
+license and additional notices. The AMD NPU driver and FastFlowLM BFP16
+model weights are distributed separately.
+https://github.com/ROCm/FastFlowLM/tree/f7680d64e5552c005ae5a3308706303f95a4425e

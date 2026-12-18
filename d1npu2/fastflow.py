@@ -40,6 +40,9 @@ def _load(path):
     if hasattr(dll, "d1_encode_image_grid"):
         dll.d1_encode_image_grid.restype = num
         dll.d1_encode_image_grid.argtypes = [ptr, ptr, num, num, num]
+    if hasattr(dll, "d1_pack_rgb"):
+        dll.d1_pack_rgb.restype = num
+        dll.d1_pack_rgb.argtypes = [text, num, num, num, ptr, ptr, num]
     return dll
 
 
@@ -58,16 +61,31 @@ def _resize(image, size):
     if isinstance(image, (str, Path)):
         with Image.open(image) as opened:
             image = opened.convert("RGB")
-    return image.convert("RGB").resize(size, Image.Resampling.BICUBIC)
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+    return image if image.size == size else image.resize(size, Image.Resampling.BICUBIC)
 
 
-def _patches(rgb):
+def _pixel_table():
+    raw = ((np.arange(256, dtype=np.float32) - 127.5) / 127.5).view(np.uint32)
+    return ((raw + 0x7fff + ((raw >> 16) & 1)) >> 16).astype(np.uint16)
+
+
+_PIXEL_BF16 = _pixel_table()
+
+
+def _patches(rgb, *, pixels=None, pack=None):
     """2x2 merge blocks, RGB channels then two identical frames."""
     w, h = rgb.size
-    raw = ((np.arange(256, dtype=np.float32) - 127.5) / 127.5).view(np.uint32)
-    lut = ((raw + 0x7fff + ((raw >> 16) & 1)) >> 16).astype(np.uint16)
-    blocks = np.asarray(rgb).reshape(h//32, 2, 16, w//32, 2, 16, 3).transpose(0, 3, 1, 4, 6, 2, 5)
-    return np.repeat(lut[blocks][..., None, :, :], 2, axis=-3).reshape(-1, 1536)
+    if pixels is None:
+        pixels = rgb.tobytes()
+    if pack is not None:
+        result = np.empty((w * h // 256, 1536), dtype=np.uint16)
+        if pack(pixels, len(pixels), w, h, _PIXEL_BF16.ctypes.data, result.ctypes.data, result.size):
+            raise ValueError("Invalid RGB patch layout")
+        return result
+    blocks = np.frombuffer(pixels, np.uint8).reshape(h//32, 2, 16, w//32, 2, 16, 3).transpose(0, 3, 1, 4, 6, 2, 5)
+    return np.repeat(_PIXEL_BF16[blocks][..., None, :, :], 2, axis=-3).reshape(-1, 1536)
 
 
 class _Prepared:
@@ -147,6 +165,7 @@ class FastFlowD1:
         self._vision_path = package / "vision_weight.q4nx"
         self._dll = _load(native / "bin/d1_fastflow.dll")
         self._grid = getattr(self._dll, "d1_encode_image_grid", None)
+        self._pack_rgb = getattr(self._dll, "d1_pack_rgb", None)
         if pack_questions and self._grid is None:
             raise RuntimeError("Rebuild the FastFlowLM bridge with tools/build_fastflow.py for adaptive grouping")
         self._cache_image = cache_image
@@ -193,11 +212,12 @@ class FastFlowD1:
         rgb = _resize(image, size)
         # A path or a PIL object can change in place. Retain only the digest and
         # dimensions of the exact RGB input to the single native vision slot.
-        key = (size, hashlib.sha256(rgb.tobytes()).digest()) if self._cache_image else None
+        pixels = rgb.tobytes()
+        key = (size, hashlib.sha256(pixels).digest()) if self._cache_image else None
         if key is not None and key == self._image_key:
             return 0., True
         self.prepare_vision()
-        data = _patches(rgb)
+        data = _patches(rgb, pixels=pixels, pack=self._pack_rgb)
         self._image_key = None  # A failed encode must never associate old pixels with new features.
         t = time.perf_counter()
         if self._grid is None:

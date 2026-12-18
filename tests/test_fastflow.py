@@ -3,6 +3,8 @@ import contextlib
 import importlib.util
 import io
 import os
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -31,6 +33,27 @@ class CliTests(unittest.TestCase):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     main(["decide", "--model", "unused", "--questions", "unused", *args])
+
+
+class InstallTests(unittest.TestCase):
+    @unittest.skipUnless(HOST, "Install the runtime dependencies")
+    def test_tokenizer_supports_checkpoint_calls(self):
+        from tokenizers import Tokenizer
+        for method in ("from_file", "encode", "decode", "token_to_id"):
+            self.assertTrue(callable(getattr(Tokenizer, method, None)), method)
+
+    def test_prebuilt_rejects_unverified_archive_without_touching_existing_build(self):
+        from tools import build_fastflow
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dest = root / "native/bin/d1_fastflow.dll"
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(b"existing")
+            with patch.object(build_fastflow, "urlopen", return_value=io.BytesIO(b"invalid")):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    build_fastflow.install_prebuilt(root, "download")
+            self.assertEqual(dest.read_bytes(), b"existing")
+            self.assertEqual(list(root.iterdir()), [root / "native"])
 
 
 class PlanningTests(unittest.TestCase):
@@ -80,12 +103,37 @@ class LayoutTests(unittest.TestCase):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 _validate_size(size)
 
+    def test_resize_keeps_the_same_rgb_snapshot_for_all_sources(self):
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from d1npu2.fastflow import _resize
+
+        with TemporaryDirectory() as tmp:
+            for mode in ("RGB", "RGBA", "L", "P"):
+                source = Image.new(mode, (263, 419))
+                source.paste(1, (12, 19, 72, 41))
+                path = Path(tmp) / "pixels.png"
+                source.save(path)
+                for size in (source.size, (256, 384)):
+                    for image in (source, path):
+                        with self.subTest(mode=mode, size=size, file=image is path):
+                            if image is path:
+                                with Image.open(path) as opened:
+                                    reference = opened.convert("RGB")
+                            else:
+                                reference = source.convert("RGB")
+                            expected = reference.resize(size, Image.Resampling.BICUBIC)
+                            actual = _resize(image, size)
+                            self.assertEqual(actual.mode, "RGB")
+                            self.assertEqual(actual.tobytes(), expected.tobytes())
+
     def test_cache_key_and_error_recovery(self):
         from PIL import Image
         from d1npu2.fastflow import FastFlowD1
         from unittest.mock import Mock
         model = FastFlowD1.__new__(FastFlowD1)
         model._grid = Mock(return_value=0)
+        model._pack_rgb = None
         model._ctx = 1
         model._cache_image = True
         model._image_key = None
@@ -117,6 +165,93 @@ class LayoutTests(unittest.TestCase):
 
 @unittest.skipUnless(HOST and MODEL and RUNTIME, "Set D1_2B_MODEL and D1_FASTFLOW_DIR")
 class DeviceTests(unittest.TestCase):
+    def test_native_patches_match_numpy_for_every_pixel_value(self):
+        import numpy as np
+        from PIL import Image
+        from d1npu2.fastflow import _load, _patches, _PIXEL_BF16
+
+        dll = _load(Path(RUNTIME).resolve() / "native/bin/d1_fastflow.dll")
+        if not hasattr(dll, "d1_pack_rgb"):
+            self.skipTest("Legacy bridge without native RGB packing")
+        rng = np.random.default_rng(101)
+        for w, h in [(256, 256), (640, 512), (384, 640), (1280, 1280)]:
+            rgb = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+            rgb[0, :256, 0] = np.arange(256, dtype=np.uint8)
+            image = Image.fromarray(rgb)
+            expected = _patches(image)
+            actual = _patches(image, pack=dll.d1_pack_rgb)
+            np.testing.assert_array_equal(actual, expected)
+            pixels = image.tobytes()
+            for length, columns, count in [(len(pixels)-1, w, actual.size), (len(pixels), w-1, actual.size),
+                                            (len(pixels), w, actual.size-1)]:
+                self.assertEqual(dll.d1_pack_rgb(pixels, length, columns, h, _PIXEL_BF16.ctypes.data,
+                                                 actual.ctypes.data, count), -1)
+
+    def test_trailing_groups_are_independent_of_the_previous_pass(self):
+        from d1npu2.fastflow import FastFlowD1
+        from d1npu2.questions import validate_questions
+
+        questions = {"a": {"type": "noul", "instructions": "Is a refund requested?"}}
+        items = validate_questions(questions)
+        prefix = "I need a refund."
+        with FastFlowD1(MODEL, RUNTIME) as model:
+            feed, _ = model.encoder.prepare(prefix + " x", items, has_image=False, image_tokens=0)
+            offset = len(feed["input_ids"][0]) - 1
+            # Cross host packing, short projection, attention and full projection
+            # boundaries. Batching forces the original projection for all sets.
+            lengths = (127, 128, 129, 255, 256, 257, 511, 512, 513)
+            states = [prefix + " x" * (n - offset) for n in lengths]
+            serial = []
+            for n, state in zip(lengths, states):
+                serial.append(model.decide(state, questions))
+                self.assertEqual(model.last_timing["packed_tokens"], [n])
+            self.assertEqual(model.decide_text_batch(states, questions), serial)
+            self.assertEqual(model.decide_text_batch(states[::-1], questions), serial[::-1])
+            self.assertEqual(model.decide(states[0], questions), serial[0])
+
+    def test_single_short_sets_match_full_kernel_across_mask_changes(self):
+        from d1npu2.fastflow import FastFlowD1
+
+        states = ["I need a refund.", "The delivery was fine.", "No.", "この支払いは重複しています。"]
+        with FastFlowD1(MODEL, RUNTIME) as model:
+            for label in ("anything", "a payment", "a refund", "a delivered item", "a billing error"):
+                qs = {"a": {"type": "noul", "instructions": f"Is {label} mentioned?"}}
+                if label != "anything":
+                    qs["b"] = {"type": "noul", "instructions": "Does the user need help?"}
+                expected = model.decide_text_batch(states, qs)
+                self.assertEqual(len(model.last_timing["language_s"]), 1)
+                for state, answer in zip(states, expected):
+                    self.assertEqual(model.decide(state, qs), answer)
+                    self.assertLessEqual(model.last_timing["packed_tokens"][0], 128)
+
+    def test_short_accumulation_order_at_95_and_128_tokens(self):
+        # These sequences exposed a rounding difference when odd core rows
+        # processed the second K half first. Compare probabilities, not labels.
+        from d1npu2.fastflow import FastFlowD1
+
+        cases = [
+            (95, (
+                'No more changes. sun sun one dog green dog bus one bus soup green sort sun red green sort'
+                ' soup red one bus bus red one one green sun bus dog one sort sort one sun dog one dog bus'
+            ), {"a": {"type": "noul", "instructions": "Is help requested?"},
+                "b": {"type": "choice", "instructions": "Which color is mentioned?",
+                      "criteria": {"blue": "Blue", "red": "Red"}}}),
+            (128, (
+                'Hello. green bus dog bus sort sun one sort sun sun sort dog sun bus green dog soup dog '
+                'sort sort sun sun green bus bus bus bus dog sort dog sun one red sort bus sort bus green '
+                'one one one green red green sun one sort dog red dog red red bus green sun red one bus '
+                'dog sort bus sort sun green sun bus sort sort soup sun green soup bus bus sort sun red '
+                'green red green soup sun dog dog bus bus sun one sun'
+            ), {"c": {"type": "score", "instructions": "Rate urgency.",
+                      "criteria": ["low", "medium", "high"]}}),
+        ]
+        with FastFlowD1(MODEL, RUNTIME) as model:
+            for length, state, questions in cases:
+                reference = model.decide_text_batch([state, "Control"], questions)[0]
+                answer = model.decide(state, questions)
+                self.assertEqual(model.last_timing["packed_tokens"], [length])
+                self.assertEqual(answer, reference)
+
     def test_resolution_changes_cache_and_question_boundaries(self):
         from PIL import Image
         from d1npu2.fastflow import FastFlowD1

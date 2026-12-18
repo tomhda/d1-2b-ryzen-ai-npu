@@ -6,7 +6,9 @@ Framework-free runtime for [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2
 
 d1 returns calibrated probabilities for typed questions without generating text. This runtime supports `noul` (yes/no), `choice` and `score`, with text and at most one image. It packs up to 12 questions per forward pass, uses a 4096-token context and automatically resizes input images to **640×384**. Audio, video and extraction question types are not supported.
 
-The [experimental FastFlowLM backend](docs/fastflow.md) uses separate BFP16 weights and Windows XRT. It can [reuse image features, resize inputs and group questions](docs/fastflow.md#image-reuse-size-and-question-grouping). Some decisions differ from the SDK backend.
+The [experimental FastFlowLM backend](docs/fastflow.md) uses separate BFP16 weights and Windows XRT. It can [reuse image features, resize inputs and group questions](docs/fastflow.md#image-reuse-size-and-question-grouping). The [prebuilt Windows runtime](docs/fastflow.md#setup) includes a [128-row NPU kernel](docs/fastflow.md#optional-128-row-npu-kernel) that speeds up a single question set with up to 128 tokens including the prompt. Some decisions differ from the SDK backend.
+
+Powered by [FastFlowLM](https://github.com/ROCm/FastFlowLM) when you select `--fastflow`.
 
 ## Requirements and installation
 

@@ -22,11 +22,62 @@ language:
 
 # d1-2B for AMD Ryzen AI NPU
 
-Converted [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) for Ryzen AI 300-series (XDNA 2), using Ryzen AI Software 1.8.0 on Windows 11. The framework-free runtime and instructions are in [tomhda/d1-2b-ryzen-ai-npu](https://github.com/tomhda/d1-2b-ryzen-ai-npu).
+[LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) for the NPU on AMD Ryzen AI 300-series processors (XDNA 2). The [Windows 11 runtime](https://github.com/tomhda/d1-2b-ryzen-ai-npu) supports Ryzen AI Software **1.9.0** and **1.8.0**. Both versions use the same model files, converted with 1.8.0.
+
+[日本語](#日本語) · [Setup](https://github.com/tomhda/d1-2b-ryzen-ai-npu#requirements-and-installation) · [How it works](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md)
+
+## December 18, 2026 · [Windows runtime v0.2.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0)
+
+**Using this INT4 model?** Keep your files and update the runtime. On Ryzen AI 1.9.0, try `--tiled-attention --packed-projections`. [Packing projections](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/how-it-works.md#packed-projections) cuts the number of NPU projection calls from 143 to 97 per language pass. On 24 screenshots with 24 questions each, median latency fell from 1.682 to 1.478 seconds (12.2%) compared with tiled attention and fused SwiGLU on a Ryzen AI 7 PRO 350.
+
+**Trying FastFlowLM?** The [experimental Windows backend](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/fastflow.md#setup) uses [separate BFP16 weights](https://huggingface.co/FastFlowLM/D1-2B-NPU2). Run `python tools/build_fastflow.py $ff --prebuilt` after downloading those weights. The ZIP includes the AVX-512 host and a 128-row NPU kernel. It also supports image feature reuse, adjustable image sizes and question grouping. Check decisions on your own examples when switching backends.
+
+For 123 tokens and three questions, the new kernel reduced median latency from **79.47 to 51.88 ms** (34.7%) against the 512-row FastFlowLM build. Each build ran 100 warmed single requests on AC with NPU Turbo and eight CPU threads. The same short request measured 57.67 ms when mixed with longer inputs and images. [Benchmark details](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/fastflow.md#optional-128-row-npu-kernel)
+
+## December 18, 2026 · Optional fused SwiGLU
+
+Update the [Windows runtime](https://github.com/tomhda/d1-2b-ryzen-ai-npu/commit/6b6a3aedd32b6a3f36facf8d6ed4de9f37121f96) and add `--fused-swiglu` to `decide` or `screen-check`. The option works on Ryzen AI 1.9.0 and 1.8.0, with or without `--tiled-attention`. It requires AVX-512F and AVX-512BW on the CPU. **Keep your existing model files.**
+
+On a Ryzen AI 7 PRO 350 with Ryzen AI 1.9.0, we timed both configurations on the same 12 screenshots after warm-up. Tiled attention was enabled throughout.
+
+| Questions per screenshot | Tiled attention | With fused SwiGLU | Median latency reduction |
+|---|---:|---:|---:|
+| 24 | 2.280 s | 1.951 s | **14.4%** |
+| 3 | 0.577 s | 0.507 s | **12.2%** |
+
+All 444 answers and probabilities matched across the full test, including warm-ups and long text. The CPU combines activation, multiplication and type conversions in 24 layers. All 143 main projections still run on the NPU. See the [implementation and benchmarks](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md#fused-swiglu) and [energy per screen across five power modes](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md#energy-per-screen).
+
+## December 12, 2026 · Ryzen AI 1.9.0 and optional tiled CPU attention
+
+On a Ryzen AI 7 PRO 350, switching from 1.8.0 with standard attention to 1.9.0 with tiled attention **reduced median latency by 15.6%** for 24 questions per screenshot. In a separate test on 1.9.0, enabling tiling alone reduced median latency by 6.6%.
+
+| Configuration change | Median for 24 questions | Median for 3 questions |
+|---|---:|---:|
+| 1.8.0 standard → 1.9.0 tiled | 2.536 s → 2.142 s | 0.566 s → 0.500 s |
+| 1.9.0 standard → 1.9.0 tiled | 2.204 s → 2.060 s | 0.496 s → 0.499 s |
+
+Each row uses a different set of 12 screenshots. Within each row, both configurations processed the same screenshots after warm-up. The runtime split the 24 questions into two groups of 12. See the [benchmark and validation results](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/31fc63869b814adab000eef9f3641c877d1c11c0/docs/how-it-works.md#measured-time-per-request).
+
+For the three-question screen preset, keep the default standard attention. For longer inputs or more questions, try adding `--tiled-attention` to `decide` or `screen-check` on either SDK. On 1.9.0, all 444 answers and probabilities matched between the two modes. Switching SDKs changed 9 of 1,152 decisions, so recheck cases close to your decision thresholds.
 
 ## Use
 
-The same model files work with the updated runtime on Ryzen AI 1.9.0 (ONNX Runtime 1.30) and 1.8.0 (ONNX Runtime 1.27). Follow the [runtime installation guide](https://github.com/tomhda/d1-2b-ryzen-ai-npu#requirements-and-installation) for 1.9.0. The commands below use 1.8.0. Keep the SDK's own ONNX Runtime. Each SDK creates its own vision cache. Recheck decisions near thresholds when changing SDKs.
+**Already have the model?** Run `git pull --ff-only` on the runtime's `main` branch. If you switch SDKs, install the runtime in the new SDK's Python environment. Skip the download step and pass your existing model directory to `--model`.
+
+Use the Python environment and ONNX Runtime supplied by the same SDK. Ryzen AI 1.9.0 includes ONNX Runtime 1.30 and 1.8.0 includes 1.27. Do not install the PyPI `onnxruntime` package over the SDK version.
+
+### Ryzen AI 1.9.0 (PowerShell)
+
+```powershell
+git clone https://github.com/tomhda/d1-2b-ryzen-ai-npu.git
+cd d1-2b-ryzen-ai-npu
+$python = "$env:USERPROFILE\RyzenAI\ryzen-ai-1.9.0\Scripts\python.exe"
+& $python -m pip install -e ".[download]"
+& $python -m d1npu2 download --to C:/models/d1-2B-ryzen-ai-npu
+& $python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image screenshot.png
+```
+
+### Ryzen AI 1.8.0 (conda)
 
 ```bash
 conda create --clone ryzen-ai-1.8.0 -n d1npu2
@@ -38,7 +89,7 @@ python -m d1npu2 download --to C:/models/d1-2B-ryzen-ai-npu
 python -m d1npu2 screen-check --model C:/models/d1-2B-ryzen-ai-npu --image screenshot.png
 ```
 
-When you process an image for the first time, the application automatically generates the execution data needed for your NPU. This can take about 10 minutes. Later runs automatically reuse the saved data. The downloaded model and the generated execution data are stored separately; no additional setup is needed for normal use. See the GitHub instructions if you need to change the storage location or regenerate data after an environment change.
+Each SDK compiles the vision model the first time it processes an image. This can take about 10 minutes. The runtime [caches the result separately for each SDK](https://github.com/tomhda/d1-2b-ryzen-ai-npu#first-image-setup). Switching attention modes within the same SDK reuses the cache.
 
 ## Format and scope
 
@@ -46,7 +97,7 @@ When you process an image for the first time, the application automatically gene
 - 4-bit language dense projections, 8-bit embedding, FP32 attention gates; 4096-token runtime context.
 - Vision: floating-point ONNX with automatic input-image resizing to 640×384, decomposed attention/rotary and an equivalent 2048×2 projector split preserving the original GELU attributes.
 - One image and text; `noul`, `choice`, `score` questions; up to 12 questions per packed forward.
-- Language's main 143 projection kernels and the complete vision NN run on the NPU. Embedding, language Attention/Conv and preprocessing retain CPU work. This is not a claim of 100% NPU utilization.
+- By default, the 143 main language projections and the complete vision NN run on the NPU. Embedding, language Attention/Conv and preprocessing retain CPU work. This is not a claim of 100% NPU utilization.
 - Audio, video and extraction question types are not supported by this runtime.
 
 The original prompt, media, calibration and packing source are included. No PyTorch, transformers or torchvision import is needed. The model is a decision model, not a text-generating chat model.
@@ -63,9 +114,33 @@ Model files and upstream checkpoint source use the LFM Open License v1.0 (`LICEN
 
 ## 日本語
 
-AMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Windows 11で、Ryzen AI Software 1.8.0と1.9.0の両方に同じモデルを使えます。1.9.0の手順は[実行プログラムの説明](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/README.md)を参照してください。SDKを切り替えると、しきい値に近い判定が変わる場合があります。PyTorch・transformers・torchvisionは不要です。
+Windows 11とAMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Ryzen AI Software **1.9.0**（ONNX Runtime 1.30）と**1.8.0**（同1.27）に対応しています。PyTorch・transformers・torchvisionは不要です。
 
-初めて画像を処理すると、お使いのNPUに必要な実行用データをPC上に自動生成します。初回は約10分かかる場合があります。このデータはモデルとは別に保存され、以降の実行では自動的に再利用されます。
+### 2026年12月18日　[Windows版 v0.2.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0)
+
+**このページのINT4モデルを使う場合**は、モデルをそのままに実行プログラムを更新してください。Ryzen AI 1.9.0で `--tiled-attention --packed-projections` を指定すると、[投影演算をまとめて](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/ja/how-it-works.md#投影演算のまとめ方)NPUの呼び出しを143回から97回に減らせます。Ryzen AI 7 PRO 350で24画面を各24問ずつ判定したところ、タイル化とSwiGLU融合を併用したときに比べ、中央値が1.682秒から1.478秒へ12.2%短縮しました。
+
+**[FastFlowLM実験版](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/ja/fastflow.md#準備と実行)** には[別のBFP16モデル](https://huggingface.co/FastFlowLM/D1-2B-NPU2)が必要です。モデルの取得後に `python tools/build_fastflow.py $ff --prebuilt` を実行すると、AVX-512対応のDLLと短文用の128行NPUカーネルを使えます。画像特徴の再利用、解像度の指定、質問のグループ分けにも対応しました。INT4版と判定が変わる場合があるため、切り替え前に実際の入力で確認してください。
+
+123トークン・3問の短文を続けて処理した場合、FastFlowLMの512行版と比べて中央値が **79.47 msから51.88 msへ34.7%短縮**しました。AC接続、NPU Turbo、CPU 8スレッドでウォームアップ後に各100回測定しました。長文や画像を混ぜた場合の短文の中央値は57.67 msです。[測定条件と結果](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/ja/fastflow.md#短文用の128行npuカーネル)
+
+### 2026年12月18日　SwiGLUの融合で画面の判定を高速化
+
+[実行プログラム](https://github.com/tomhda/d1-2b-ryzen-ai-npu/commit/6b6a3aedd32b6a3f36facf8d6ed4de9f37121f96)を更新し、`decide` または `screen-check` に `--fused-swiglu` を追加してください。Ryzen AI 1.9.0と1.8.0の両方で、単独でも `--tiled-attention` と併用しても使えます。CPUはAVX-512FとAVX-512BWに対応している必要があります。**モデルの再ダウンロードは不要です。**
+
+Ryzen AI 7 PRO 350、Ryzen AI 1.9.0で、ウォームアップ後に同じ12画面を比較しました。タイル化を有効にした状態でSwiGLUの融合を加えると、処理時間の中央値は1画面24問で2.280秒から1.951秒へ**14.4%短縮**、3問で0.577秒から0.507秒へ**12.2%短縮**しました。初回と長文を含む444問すべてで回答と確率が一致しました。
+
+24層で活性化関数、乗算、型変換を1つのCPU演算にまとめました。主要な投影演算143回は引き続きNPUで実行します。[高速化の仕組みと測定条件](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/how-it-works.md#swigluの融合)と[電源モード別の電力量](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/how-it-works.md#1画面あたりの電力量)を公開しています。
+
+### 2026年12月12日　Ryzen AI 1.9.0への対応とCPUでのAttentionの高速化
+
+Ryzen AI 7 PRO 350で、12枚のスクリーンショットに対して1画面あたり24問ずつ処理しました。1.8.0の標準設定から1.9.0に移行してタイル化を有効にすると、処理時間の中央値は2.536秒から2.142秒へ**15.6%短縮**しました。別の12画面を使い、1.9.0でタイル化の有無だけを変えた場合は**6.6%短縮**しました。付属の3問ではタイル化による差がほぼないため、標準設定がおすすめです。
+
+長文や多数の質問を扱う場合は、どちらのSDKでも `decide` または `screen-check` に `--tiled-attention` を追加して試せます。1.9.0ではタイル化の有無で444問すべての回答と確率が一致しました。SDKを変えた比較では1,152問中9問で判定が変わったため、移行時はしきい値に近い入力を再確認してください。[高速化の仕組みと測定条件](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/how-it-works.md)
+
+**すでにモデルをお持ちの場合は、再ダウンロードも再変換も不要です。** 実行プログラムの `main` ブランチで `git pull --ff-only` を実行してください。SDKを変更する場合は、[日本語の手順](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/README.md)に沿って新しいSDKのPython環境に実行プログラムをインストールし、`--model` に既存のモデルフォルダーを指定してください。
+
+画像処理に必要なデータはSDKごとに初回のみ自動生成します。約10分かかる場合があります。同じSDKでタイル化を切り替えるときは、生成済みのデータをそのまま使えます。
 
 画像は1枚まで指定でき、640×384へ自動でサイズを調整します。入力長の上限は4096トークンで、`noul`（はい・いいえ）・`choice`（選択式）・`score`（段階評価）の質問に対応します。主な投影演算と画像のニューラルネットワーク全体をNPUで処理し、埋め込み、言語モデルの注意機構・畳み込み、画像の前処理にはCPU処理が残ります。
 

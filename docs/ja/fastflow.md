@@ -6,7 +6,9 @@
 
 ## 準備と実行
 
-Windows x64、Python 3.12、XRT対応のAMD NPUドライバー、MSVC x64ビルドツール、Windows SDKを用意します。リポジトリのルートから実行し、保存先には半角英数字のパスを使ってください。モデルは約2.43 GBです。既存のINT4版があれば、`$prompt`にそのフォルダーを指定して最初の`hf download`を省略できます。プロンプトのフォルダーに含まれるPythonコードをローカルで実行します。
+Windows 11 x64、Python 3.12、AVX-512対応CPU、XRT対応のAMD NPUドライバー、Visual C++ランタイム（x64）が必要です。[ビルド済み版](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0)には短文用の128行カーネルが含まれます。MSVCやDockerを用意せずに使えます。
+
+リポジトリのルートから実行します。`$ff`には半角英数字のパスを指定してください。BFP16モデルは約2.43 GBです。既存のINT4版があれば、`$prompt`にそのフォルダーを指定し、最初の`hf download`を省略できます。プロンプトのフォルダーに含まれるPythonコードをローカルで実行します。
 
 ```powershell
 $ff = "$HOME\d1-fastflow"
@@ -14,12 +16,62 @@ $prompt = "$ff\prompt"
 python -m pip install -e ".[download]"
 hf download Tomoali/d1-2B-ryzen-ai-npu --revision ae67cd30340935e7f0cd6c5dec42fc589851967a --include "*.py" --include "calibration.json" --include "tokenizer*.json" --include "config.json" --include "LICENSE" --include "NOTICE" --local-dir $prompt
 hf download FastFlowLM/D1-2B-NPU2 --revision 79a934a74004c4571160408a03e3809a4bdf31c9 --local-dir "$ff\D1-2B-NPU2"
-python tools/build_fastflow.py $ff
+python tools/build_fastflow.py $ff --prebuilt
+$env:FLM_PREFILL_THREADS = "8"
 python -m d1npu2 decide --model $prompt --fastflow $ff --questions examples/questions.json --state "Please refund the duplicate charge."
 python -m d1npu2 screen-check --model $prompt --fastflow $ff --image screenshot.png
 ```
 
-[ビルドスクリプト](../../tools/build_fastflow.py)が重みと設定のハッシュを検証し、指定した版のFastFlowLMとXRTの部品を取得します。[各ファイルのハッシュ](../../tools/fastflow.sha256)が一致すると、接続用DLLをビルドします。インストール済みのFLMとNPUドライバーには変更を加えません。DLLとカーネルは同じ版の組み合わせで使い、再ビルド前にセッションを閉じてください。`--packed-projections`や`--profile-dir`などのSDK用オプションとは併用できません。
+`--prebuilt` はモデル、設定、配布ZIPのSHA-256を確認してから展開します。ZIPを手元に保存した場合は `--prebuilt ファイル名.zip` と指定できます。異なるビルドが `$ff\native` にある場合は、新しい保存先を使ってください。`--packed-projections` や `--profile-dir` などのSDK用オプションとは併用できません。
+
+### ソースからビルドする場合
+
+MSVC x64ビルドツールとWindows SDKを用意し、上のコマンドから `--prebuilt` を外すと標準の512行版になります。[ビルドスクリプト](../../tools/build_fastflow.py)が指定した版のFastFlowLMとXRTの部品を取得し、[ハッシュ](../../tools/fastflow.sha256)を検証します。既存のセッションは再ビルド前に閉じてください。
+
+## AVX-512を使う高速版のビルドと計測
+
+```powershell
+python tools/build_fastflow.py $ff --optimized-host
+$env:FLM_PREFILL_THREADS = "8"
+python examples/benchmark_fastflow.py --model $prompt --fastflow $ff --output measurements.json
+```
+
+[高速版](../../tools/fastflow_host.py)は[ビルド用のファイル](../../tools/fastflow_host.sha256)を約92 MB追加で取得し、手元の接続用DLLを置き換えます。最初の入力整形後は末尾の余白に対するCPU処理を省き、画像の正規化にはAVX-512を使います。通常版と高速版の両方で、RGB画素の並べ替えをC++で行います。モデルの重み、NPUカーネル、Attentionマスクは共通です。通常版に戻すにはセッションを閉じて `python tools/build_fastflow.py $ff` を実行します。
+
+[計測スクリプト](../../examples/benchmark_fastflow.py)は4種類のサンプルを毎回並べ替え、各5回のウォームアップ後に1件ずつ20回計測します。トークン数と繰り返し時の出力の一致を確認し、中央値を表示します。ビルド間の回答と確率は、同じPython環境で `answer_sha256` を比較できます。NPUの電力設定は変更しません。出力ファイル名は実行ごとに変えてください。
+
+WindowsのRyzen AI 7 PRO 350をACに接続し、NPUをTurbo、CPUを8スレッドに設定して、高速版を各入力20回ずつ3セット計測しました。画像は800×480から640×512に変換し、毎回1,280パッチをすべて処理します。プロンプト作成と回答の整形を計測に含め、モデルの読み込みとファイル入出力は除きました。
+
+| 単発の入力 | 60回の中央値 | セットごとの中央値の範囲 |
+|---|---:|---:|
+| テキスト123トークン・3問 | 84.5 ms | 82.0～87.0 ms |
+| テキスト676トークン・3問 | 172.4 ms | 164.2～174.1 ms |
+| テキスト1,244トークン・3問 | 259.8 ms | 248.7～264.7 ms |
+| 画像とテキスト431トークン・4問 | 202.0 ms | 198.0～207.3 ms |
+
+## 短文用の128行NPUカーネル
+
+[短文対応版](../../tools/fastflow_short.py)は、質問を含めた入力が1組で128トークン以下のときに、専用のNPUカーネルを選びます。各コアが32行を処理し、2つのバッファで重みの読み込みと計算を並行します。NPUでQ・K・Vを計算する間に、CPUでAttentionのゲートを計算します。129トークン以上の入力、独立した複数組の一括処理、画像エンコーダーには従来のカーネルを使います。モデルの重みは共通です。制御パケットによる切り替えを有効にして使ってください。
+
+各コアの積和演算の順序は、512行版が先頭128行を処理する際の順序に揃えました。112件の入力で両版を比較し、192件すべてで回答と確率が一致しました。
+
+ビルド済み版をインストールした場合は、以下のビルド手順を省略できます。
+
+[ビルドスクリプト](../../tools/build_short_kernel.py)は、バージョンを固定したAMD FastFlowLMのLinux環境でカーネルを作ります。DockerをLinuxコンテナ用に設定し、リポジトリのルートで実行します。最初のコマンドには新しい出力先を指定してください。Windows側のビルドにはMSVCが必要です。接続用DLLの更新前に、実行中のセッションを閉じてください。
+
+```powershell
+$short = "$ff\kernel-128"
+python tools/build_short_kernel.py $short
+python tools/build_fastflow.py $ff --short-kernel $short
+$env:FLM_PREFILL_THREADS = "8"
+python examples/benchmark_fastflow.py --model $prompt --fastflow $ff --short-only --repeats 50
+```
+
+既存のLinux環境でビルドする場合は、最初のコマンドに `--prepare-only` を付けます。[指定イメージ](../../tools/build_short_kernel.py)内で出力先に移動し、`bash compile.sh` を実行してください。生成された `kernel` サブフォルダを `--short-kernel` に渡します。どちらの方法でも、Windows側でカーネルと切り替え命令を検証します。512行版に戻すには `--optimized-host` だけを付けて再ビルドします。
+
+同じWindows機でNPUをTurbo、CPUを8スレッドに設定し、123トークンの入力を512行版、128行版、128行版、512行版の順で測定しました。各セット5回のウォームアップ後に50回ずつ単発で実行し、各版100回の中央値は **79.47 msから51.88 msへ34.7%短縮**しました。回答と確率のハッシュは一致しました。NPUをDefaultに戻して別に50回測った128行版の中央値は65.43 msでした。
+
+上と同じ4種類の入力を混ぜた計測では、短文60回の中央値は **57.67 ms** でした。各セットの中央値は56.58、57.69、57.91 msです。ほかの入力の中央値は676トークンが167.13 ms、1,244トークンが256.43 ms、画像が194.36 msでした。この3種類は従来の512行版を使うため、以前の計測との差を短文カーネルの効果としては扱えません。
 
 ## モデルを読み込んだまま使う
 
@@ -37,7 +89,7 @@ with FastFlowD1(root / "prompt", root) as model:
 
 `decide(state, questions, image=None)`には`D1.decide`と同じ入力を渡せます。`decide_text_batch`は複数の独立したテキストに同じ質問を適用し、入力順に回答を返します。
 
-既定では質問を最大12問の組に分け、組ごとに独立したAttentionマスクを使います。各組を256行単位にそろえ、合計4096行まで一緒にNPUに渡します。行列演算は合計を512行単位に切り上げます。たとえば685トークンと1073トークンの2組を別々に実行すると計2560行、一緒に実行すると2048行です。`packed_tokens`は組ごとの元の長さ、`language_s`はまとめて実行した単位ごとの秒数です。
+既定では質問を最大12問の組に分け、組ごとに独立したAttentionマスクを使います。各組を256行単位にそろえ、合計4096行まで一緒にNPUに渡します。複数組の行列演算では合計を512行単位に切り上げます。たとえば685トークンと1073トークンの2組を別々に実行すると計2560行、一緒に実行すると2048行です。`packed_tokens`は組ごとの元の長さ、`language_s`はまとめて実行した単位ごとの秒数です。
 
 NPUは投影演算、ゲート付きFFN、Attentionを担当します。CPUは画像の前処理、正規化、畳み込み、回答の採点などを行います。[接続用DLL](../../native/fastflow.cpp)は選択肢に必要なトークンのスコアだけを返し、既存のプロンプト処理で確率の補正としきい値判定を行います。
 
