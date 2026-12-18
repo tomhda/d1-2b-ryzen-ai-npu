@@ -12,6 +12,7 @@
 #include <vector>
 #include <intrin.h>
 #include "swiglu.h"
+#include "packed.h"
 
 namespace {
 constexpr int D = 128, H = 16, G = 4;
@@ -309,9 +310,17 @@ RegisterCustomOps(OrtSessionOptions *opts, const OrtApiBase *base) {
         static Op<false> packed;
         static Op<true> window;
         static SwiGLUOp swiglu;
+        static JointOp<PackedSwiGLU, false> joint;
+        static JointOp<UnpackKQV, true> kqv;
         static Ort::CustomOpDomain dom("d1npu2.cpu");
         static std::once_flag init;
-        std::call_once(init, [] { dom.Add(&packed); dom.Add(&window); dom.Add(&swiglu); });
+        std::call_once(init, [] {
+            dom.Add(&packed);
+            dom.Add(&window);
+            dom.Add(&swiglu);
+            dom.Add(&joint);
+            dom.Add(&kqv);
+        });
         return api->AddCustomOpDomain(opts, dom);
     } catch (const std::exception &e) {
         return api->CreateStatus(ORT_FAIL, e.what());

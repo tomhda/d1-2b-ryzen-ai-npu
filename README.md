@@ -81,6 +81,12 @@ Add `--fused-swiglu` to `decide` or `screen-check`, or pass `fused_swiglu=True` 
 
 The [fused CPU operator](docs/how-it-works.md#fused-swiglu) combines the activation, multiplication and three type conversions in each of 24 layers. All 143 language projections still run on the NPU. No model download or cache rebuild is needed. On Ryzen AI 1.9.0 with tiling enabled, fusion reduced median time by **14.4% for 24 questions** and **12.2% for three questions**. See [energy per screen across five NPU modes](docs/how-it-works.md#energy-per-screen).
 
+### Packed projections on Ryzen AI 1.9.0
+
+For multiple questions per screenshot, try `--tiled-attention --packed-projections` with `decide` or `screen-check`. In Python, pass `tiled_attention=True, packed_projections=True` to `D1`. Packing includes fused SwiGLU and also works with standard attention. It uses the same CPU instruction set and DLL as fused SwiGLU. It is off by default.
+
+[Grouping projections that share an input](docs/how-it-works.md#packed-projections) reduces the number of NPU projection calls from 143 to 97 per language pass. The existing model files and vision cache work as they are. On 24 screenshots, the median fell by **12.2% for 24 questions** and **4.7% for three** compared with tiled attention plus fused SwiGLU.
+
 ### First image setup
 
 When you process an image for the first time, the application automatically generates the data needed to run the vision model on your NPU. This can take about 10 minutes. Later runs automatically reuse the saved data, so you can continue using the same commands.
@@ -94,12 +100,12 @@ After changing the NPU or driver, select an empty directory with `--cache-dir` t
 ## NPU execution and measurements
 
 - Vision: one NPU graph, with attention/rotary decomposition and an equivalent 2048×2 projector split. Original GELU attributes are preserved.
-- Language: 143 main projection kernels converted for the NPU. Dense weights are 4-bit, embedding weights 8-bit, attention gates FP32. Embeddings, language Attention/Conv and image preprocessing retain CPU work. This does not mean 100% NPU utilization.
+- Language: 143 main projections on the NPU, grouped into 97 calls when packing is enabled. Dense weights are 4-bit, embedding weights 8-bit, attention gates FP32. Embeddings, language Attention/Conv and image preprocessing retain CPU work. This does not mean 100% NPU utilization.
 - `--profile-dir profiles` records execution-provider placement and rejects observed vision CPU fallback or missing language NPU projection events.
 
 ### SDK comparison
 
-Median seconds per screenshot on a Ryzen AI 7 PRO 350, 32 GB RAM, Windows 11, driver 32.0.20102.4480. Each row uses a separate set of 12 screenshots. Both configurations processed each screen in turn, alternating which went first. The runs used four language threads, a warm vision cache, two warm-up requests and no profiling. The 24-question workload uses two packs of 12. The three-question workload uses the screen preset.
+Median seconds per screenshot on a Ryzen AI 7 PRO 350, 32 GB RAM, Windows 11, driver 32.0.20102.4480. The packing comparison uses 24 screenshots. Earlier comparisons use 12 each. Both configurations processed each screen in turn, alternating which went first. The runs used four language threads, a warm vision cache, two warm-up requests and no profiling. The 24-question workload uses two packs of 12. The three-question workload uses the screen preset.
 
 | Comparison | 24 questions | 3 questions |
 |---|---:|---:|
@@ -108,6 +114,7 @@ Median seconds per screenshot on a Ryzen AI 7 PRO 350, 32 GB RAM, Windows 11, dr
 | 1.9.0, standard → tiled | 2.204 → 2.060 | 0.496 → 0.499 |
 | 1.8.0 standard → 1.9.0 tiled | 2.536 → 2.142 | 0.566 → 0.500 |
 | 1.9.0, tiled → tiled + fused SwiGLU | 2.280 → 1.951 | 0.577 → 0.507 |
+| 1.9.0, tiled + fused SwiGLU → tiled + packed projections | 1.682 → 1.478 | 0.479 → 0.457 |
 
 On 1.9.0, standard and tiled logits matched bit for bit on all 46 forward passes in their paired run, including warm-ups and long text. Across SDKs, 1,143 of 1,152 decisions agreed on the 48 screenshots with 24 questions each. The comparison used saved 1.8.0 results for 12 of the screens. Of 1,054 labeled decisions, 899 were correct on 1.8.0 and 902 on 1.9.0. This small difference does not establish an accuracy improvement.
 

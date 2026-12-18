@@ -87,7 +87,8 @@ def measure(args):
             images.append(image.convert("RGB"))
     preset = Path(d1npu2.__file__).with_name("screen_check.json")
     questions = json.loads(preset.read_text(encoding="utf8"))
-    engine = d1npu2.D1(args.model, tiled_attention=args.tiled_attention, fused_swiglu=args.fused_swiglu)
+    engine = d1npu2.D1(args.model, tiled_attention=args.tiled_attention, fused_swiglu=args.fused_swiglu,
+                       packed_projections=args.packed_projections)
 
     def decide(i):
         return engine.decide(args.state, questions, images[i % len(images)])
@@ -117,7 +118,8 @@ def measure(args):
     if power_mode() != mode:
         raise RuntimeError("NPU power mode changed during the measurement")
     return dict(onnxruntime=ort.__version__, mode=mode, tiled_attention=args.tiled_attention,
-                fused_swiglu=args.fused_swiglu, questions_per_screen=len(questions), screens=count,
+                fused_swiglu=engine.fused_swiglu, packed_projections=engine.packed_projections,
+                questions_per_screen=len(questions), screens=count,
                 idle_s=idle_s, idle_w=idle_w, window_s=seconds, average_w=watts,
                 median_ms=median(timings) * 1000,
                 system_j_per_screen=watts["System"] * seconds / count)
@@ -131,6 +133,7 @@ def main():
     p.add_argument("--state", default="Inspect the provided browser screenshot.")
     p.add_argument("--tiled-attention", action="store_true")
     p.add_argument("--fused-swiglu", action="store_true")
+    p.add_argument("--packed-projections", action="store_true")
     args = p.parse_args()
     if args.repeats < 2:
         p.error("At least two passes are needed to check repeatability")

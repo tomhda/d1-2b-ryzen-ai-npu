@@ -48,7 +48,8 @@ def complete_context(root,identity):
     record={'format_version':1,'identity':identity,'files':{file.relative_to(root).as_posix():hashlib.sha256(file.read_bytes()).hexdigest() for file in files}}
     temporary=root/'complete.json.tmp';temporary.write_text(json.dumps(record,indent=2),encoding='utf8');temporary.replace(root/'complete.json')
 
-def language_session(model,deployment,cache,threads=4,profile=None,*,tiled_attention=False,fused_swiglu=False):
+def language_session(model,deployment,cache,threads=4,profile=None,*,tiled_attention=False,
+                     fused_swiglu=False,packed_projections=False):
     import onnxruntime as ort
     model,deployment,cache=map(pathlib.Path,(model,deployment,cache));dll=deployment/'onnxruntime_providers_ryzenai.dll'
     if not dll.is_file():raise FileNotFoundError(f'Missing {dll}. Set --ryzen-ai-dir to the matching Ryzen AI installation.')
@@ -77,9 +78,10 @@ def language_session(model,deployment,cache,threads=4,profile=None,*,tiled_atten
     cache.mkdir(parents=True,exist_ok=True)
     so.register_custom_ops_library(str(dll))
     graph=model/'model.onnx'
-    if tiled_attention or fused_swiglu:
+    if tiled_attention or fused_swiglu or packed_projections:
         from .attention import prepare
-        graph_bytes=prepare(graph,so,tiled_attention=tiled_attention,fused_swiglu=fused_swiglu)
+        graph_bytes=prepare(graph,so,tiled_attention=tiled_attention,fused_swiglu=fused_swiglu,
+                            packed_projections=packed_projections)
         return ort.InferenceSession(graph_bytes,so)
     return ort.InferenceSession(str(graph),so)
 

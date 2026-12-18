@@ -4,7 +4,8 @@ import pathlib,threading,time
 from .questions import validate_questions,validate_state,format_answer
 
 class D1:
-    def __init__(self,model_dir,*,ryzen_ai_dir=None,cache_dir=None,threads=4,profile_dir=None,tiled_attention=False,fused_swiglu=False):
+    def __init__(self,model_dir,*,ryzen_ai_dir=None,cache_dir=None,threads=4,profile_dir=None,
+                 tiled_attention=False,fused_swiglu=False,packed_projections=False):
         from .inputs import Inputs
         from .sessions import runtime_paths,language_session
         self.model_dir=pathlib.Path(model_dir).resolve()
@@ -18,10 +19,12 @@ class D1:
         self.encoder=Inputs(self.model_dir);self.vision=None;self.vision_info=None;self.lock=threading.Lock();self.last_timing={}
         self._language_calls=0;self._vision_calls=0
         self.tiled_attention=tiled_attention
-        self.fused_swiglu=fused_swiglu
+        self.packed_projections=packed_projections
+        self.fused_swiglu=fused_swiglu or packed_projections
         self.language=language_session(self.model_dir/'language',deploy,self.cache/'language',threads,
                                        self.profile_dir/'language' if self.profile_dir else None,
-                                       tiled_attention=tiled_attention,fused_swiglu=fused_swiglu)
+                                       tiled_attention=tiled_attention,fused_swiglu=self.fused_swiglu,
+                                       packed_projections=packed_projections)
 
     def prepare_vision(self):
         from .sessions import vision_session
@@ -72,10 +75,14 @@ class D1:
         if self.vision is not None and result['vision']['events']!={'VitisAIExecutionProvider':self._vision_calls}:raise RuntimeError('Vision CPU fallback or NPU execution count mismatch')
         operators=result['language']['operators']
         actual=operators.get('RyzenAILightExecutionProvider::MatMulNBitsBf',0)
-        result['language']['npu_projection_events']={'actual':actual,'expected':143*self._language_calls}
-        if actual!=143*self._language_calls or not actual:raise RuntimeError('Language NPU execution count mismatch')
+        expected=(97 if self.packed_projections else 143)*self._language_calls
+        result['language']['npu_projection_events']={'actual':actual,'expected':expected}
+        if actual!=expected or not actual:raise RuntimeError('Language NPU execution count mismatch')
         if self.fused_swiglu:
-            swiglu=operators.get('CPUExecutionProvider::SwiGLU',0)
+            if self.packed_projections and operators.get('CPUExecutionProvider::UnpackKQV',0)!=11*self._language_calls:
+                raise RuntimeError('Packed KQV execution count mismatch')
+            op='PackedSwiGLU' if self.packed_projections else 'SwiGLU'
+            swiglu=operators.get('CPUExecutionProvider::'+op,0)
             if swiglu!=24*self._language_calls:
                 raise RuntimeError('Fused SwiGLU execution count mismatch')
         if self.tiled_attention:

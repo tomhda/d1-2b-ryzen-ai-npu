@@ -34,6 +34,7 @@ class GraphTests(unittest.TestCase):
         engine.vision = None
         engine.tiled_attention = True
         engine.fused_swiglu = False
+        engine.packed_projections = False
         engine._language_calls = 1
         with TemporaryDirectory() as root:
             engine.profile_dir = Path(root)
@@ -63,6 +64,14 @@ class GraphTests(unittest.TestCase):
                     engine.profiles()
             record([(npu, "MatMulNBitsBf", 143), *layers, (cpu, "SwiGLU", 24)])
             engine.profiles()
+            engine.packed_projections = True
+            packed = [(npu, "MatMulNBitsBf", 97), (cpu, "PackedSwiGLU", 24), (cpu, "UnpackKQV", 11)]
+            record([*packed, *layers])
+            self.assertEqual(engine.profiles()["language"]["npu_projection_events"]["expected"], 97)
+            for missing in packed:
+                record([*(item for item in packed if item != missing), *layers])
+                with self.assertRaises(RuntimeError):
+                    engine.profiles()
 
     @unittest.skipUnless(os.environ.get("D1_2B_MODEL"), "Set D1_2B_MODEL to the released model directory")
     def test_rewrite_keeps_external_weights_and_outputs(self):

@@ -1,4 +1,4 @@
-"""Optional CPU operators for the released d1-2B graph."""
+"""Optional CPU operators and NPU projection packing for the released d1-2B graph."""
 from hashlib import sha256
 from pathlib import Path
 
@@ -54,7 +54,7 @@ def _tile_attention(graph, window_rows):
         raise ValueError("Expected six set and five window attention layers")
 
 
-def rewrite(data, *, tiled_attention=True, fused_swiglu=False):
+def rewrite(data, *, tiled_attention=True, fused_swiglu=False, packed_projections=False):
     if sha256(data).hexdigest() != GRAPH_SHA256:
         raise ValueError("Optional CPU operators require the original d1-2B language graph")
     import onnx
@@ -63,9 +63,14 @@ def rewrite(data, *, tiled_attention=True, fused_swiglu=False):
 
     model = onnx.load_model_from_string(data)
     graph = model.graph
-    if fused_swiglu:
+    if packed_projections and not ort.__version__.startswith("1.30."):
+        raise ValueError("Packed projections require Ryzen AI 1.9.0")
+    if fused_swiglu or packed_projections:
         from .swiglu import fuse
         fuse(graph, DOMAIN)
+    if packed_projections:
+        from .projections import pack
+        pack(graph, DOMAIN)
 
     if tiled_attention:
         _tile_attention(graph, window_tile_rows(ort.__version__))
@@ -85,13 +90,16 @@ def rewrite(data, *, tiled_attention=True, fused_swiglu=False):
         kept = [item for item in items if item.name in live]
         del items[:]
         items.extend(kept)
+    if packed_projections and sum(n.op_type == "MatMulNBitsBf" for n in graph.node) != 97:
+        raise ValueError("Expected 97 packed NPU projections")
     return model
 
 
-def prepare(path, options, *, tiled_attention=True, fused_swiglu=False):
+def prepare(path, options, *, tiled_attention=True, fused_swiglu=False, packed_projections=False):
     if not LIBRARY.is_file():
         raise FileNotFoundError("Run tools/build_attention.py before enabling optional CPU operators")
-    model = rewrite(path.read_bytes(), tiled_attention=tiled_attention, fused_swiglu=fused_swiglu)
+    model = rewrite(path.read_bytes(), tiled_attention=tiled_attention, fused_swiglu=fused_swiglu,
+                    packed_projections=packed_projections)
     options.add_session_config_entry("session.model_external_initializers_file_folder_path", str(path.parent))
     options.register_custom_ops_library(str(LIBRARY))
     return model.SerializeToString()
