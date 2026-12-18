@@ -35,11 +35,45 @@ with FastFlowD1(root / "prompt", root) as model:
     print(results, model.last_timing)
 ```
 
-`decide(state, questions, image=None)` accepts the same inputs as `D1.decide`. `decide_text_batch` returns one answer dictionary per state in input order. Each set of up to 12 questions retains its own attention mask. A set is padded to 256 rows and groups of sets share up to 4096 rows. The matrix kernels round the total up to a multiple of 512. For a 685-token and a 1073-token set, one submission needs 2048 rows instead of 2560 across two submissions. `packed_tokens` records the original lengths and `language_s` records one duration per submission.
+`decide(state, questions, image=None)` accepts the same inputs as `D1.decide`. `decide_text_batch` returns one answer dictionary per state in input order. By default, each set of up to 12 questions retains its own attention mask. A set is padded to 256 rows and groups of sets share up to 4096 rows. The matrix kernels round the total up to a multiple of 512. For a 685-token and a 1073-token set, one submission needs 2048 rows instead of 2560 across two submissions. `packed_tokens` records the original lengths and `language_s` records one duration per submission.
 
 The NPU runs dense projections, the gated FFN and attention. The CPU prepares patches and handles operations including normalization, convolutions and scoring. The [bridge](../native/fastflow.cpp) returns only the logits for each set’s candidate tokens. The original prompt code applies calibration and thresholds.
 
-## Measurements
+## Image reuse, size and question grouping
+
+Within one `FastFlowD1` session the most recent image features are reused by default. The key is the output size and a SHA-256 digest of the resized RGB pixels. Editing the file in place works. Only the vision pass is skipped. The language model processes the current state and questions every time. Use `cache_image=False` in the constructor to disable reuse. Separate CLI invocations start fresh sessions.
+
+```powershell
+python -m d1npu2 screen-check --model $prompt --fastflow $ff --image screenshot.png --image-size 480x256 --pack-questions
+```
+
+```python
+with FastFlowD1(root / "prompt", root, pack_questions=True) as model:
+    first = model.decide("Inspect this screen.", questions, "screenshot.png", image_size=(800, 448))
+    again = model.decide("Check for errors.", questions, "screenshot.png", image_size=(800, 448))
+    print(model.last_timing["vision_cached"], model.last_timing["question_counts"])
+```
+
+For these options, rebuild an older bridge with `python tools/build_fastflow.py $ff`. The weights are unchanged.
+
+- `--image-size WIDTHxHEIGHT` sets an exact resize, without cropping or preserving aspect ratio. Both dimensions must be positive multiples of 32 with 65,536 to 1,638,400 pixels in total. The default is 640×384. Each 32×32 block uses one of the 4,096 tokens available per set.
+- `--pack-questions` lets the [planner](../d1npu2/packing.py) choose boundaries between consecutive questions, up to 16 per set. It keeps the original wording and order. If the usual 12-question split fits and uses the same number of 512-row rounds, the original split wins. Questions sharing a set influence the state representation, so changing boundaries can change answers.
+
+### Choosing a size
+
+On the Ryzen AI 7 PRO 350, each of 48 screenshots was processed at all three sizes with 24 questions and no image reuse. Times are median warmed Python calls including resizing. Of 1,152 decisions, 1,068 had labels. Group sizes below are specific to these prompts.
+
+| Input | Questions per set | Median | Correct |
+|---|---|---:|---:|
+| 480×256, adaptive | 10 + 14 | 397 ms | 931 / 1,068 |
+| 640×384, default | 12 + 12 | 519 ms | 938 / 1,068 |
+| 800×448, adaptive | 14 + 10 | 568 ms | 962 / 1,068 |
+
+The small input was faster on all 48 screens. Compared with the default, 37 labeled decisions improved and 44 regressed. At 800×448, 34 improved and 10 regressed. Validate the choice on your own screens.
+
+On the first 24 screens at **fixed 640×384**, adaptive grouping reduced 16-question latency from 416 to 336 ms. Five of 384 decisions changed. For follow-up questions on the same screens, image reuse reduced three-question latency from 220 to 136 ms and 24-question latency from 505 to 430 ms. All 648 answers and probabilities matched fresh image processing.
+
+## SDK comparison at 640×384
 
 Ryzen AI 7 PRO 350, Windows, warmed sessions. These medians cover the complete Python call, including image resizing and answer formatting. Model loading and file I/O are excluded. Each backend ran alone. The baseline used Ryzen AI 1.9.0 with `--tiled-attention --packed-projections`. Each screenshot workload used the same 24 images at 640×384. The text rows use 10 timed repetitions per length with three questions.
 

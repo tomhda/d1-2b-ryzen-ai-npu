@@ -24,6 +24,25 @@ class CliTests(unittest.TestCase):
                           "--fastflow", "runtime", flag])
                 self.assertIn("--fastflow requires", err.getvalue())
 
+    def test_fastflow_arguments_require_backend_and_image(self):
+        for args in (["--image-size", "480x256"], ["--pack-questions"],
+                     ["--fastflow", "dir", "--image-size", "480x256"],
+                     ["--fastflow", "dir", "--image", "foo", "--image-size", "1x-2"]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    main(["decide", "--model", "unused", "--questions", "unused", *args])
+
+
+class PlanningTests(unittest.TestCase):
+    def test_saves_a_whole_round_or_keeps_existing_sets(self):
+        from d1npu2.packing import _plan
+        self.assertEqual(_plan([100] * 16, [25] * 16), [16])
+        self.assertEqual(_plan([241] * 24, [40] * 24), [12, 24])
+        self.assertEqual(_plan([4000] * 3, [110] * 3), [1, 2, 3])
+        self.assertEqual(_plan([4096], [1]), [1])
+        with self.assertRaisesRegex(ValueError, "4096"):
+            _plan([4097], [1])
+
 
 @unittest.skipUnless(HOST, "Requires numpy, tokenizers and Pillow")
 class LayoutTests(unittest.TestCase):
@@ -49,6 +68,46 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(_batches([SimpleNamespace(ids=range(4097))]))
 
+    def test_size_limits_and_grid(self):
+        from PIL import Image
+        from d1npu2.fastflow import _validate_size, _patches
+        for size in [(256, 256), (480, 256), (384, 640), (800, 448), (1280, 1280)]:
+            self.assertEqual(_validate_size(size), size)
+            patches = _patches(Image.new("RGB", size))
+            self.assertEqual(patches.shape, (size[0] * size[1] // 256, 1536))
+        for size in [(0, 256), (256, -256), (256, 255), (128, 128),
+                     (1312, 1280), (480.0, 256), (True, 256), (256,), "480x256"]:
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                _validate_size(size)
+
+    def test_cache_key_and_error_recovery(self):
+        from PIL import Image
+        from d1npu2.fastflow import FastFlowD1
+        from unittest.mock import Mock
+        model = FastFlowD1.__new__(FastFlowD1)
+        model._grid = Mock(return_value=0)
+        model._ctx = 1
+        model._cache_image = True
+        model._image_key = None
+        model.prepare_vision = Mock()
+        image = Image.new("RGB", (640, 384), "blue")
+        encode = lambda size: model._encode_image(image, size)[1]
+        self.assertFalse(encode((640, 384)))
+        self.assertTrue(encode((640, 384)))
+        self.assertFalse(encode((384, 640)))
+        self.assertFalse(encode((640, 384)))
+        image.putpixel((0, 0), (255, 0, 0))
+        self.assertFalse(encode((640, 384)))
+        self.assertEqual(model._grid.call_count, 4)
+        model._grid.side_effect = RuntimeError("failed encode")
+        with self.assertRaisesRegex(RuntimeError, "failed encode"):
+            encode((480, 256))
+        model._grid.side_effect = None
+        self.assertFalse(encode((640, 384)))
+        model._cache_image = False
+        self.assertFalse(encode((640, 384)))
+        self.assertFalse(encode((640, 384)))
+
     def test_environment_does_not_redirect_kernels(self):
         from d1npu2.fastflow import FastFlowD1
         with patch.dict(os.environ, {"D1_SWITCH_DIR": "other"}):
@@ -58,6 +117,39 @@ class LayoutTests(unittest.TestCase):
 
 @unittest.skipUnless(HOST and MODEL and RUNTIME, "Set D1_2B_MODEL and D1_FASTFLOW_DIR")
 class DeviceTests(unittest.TestCase):
+    def test_resolution_changes_cache_and_question_boundaries(self):
+        from PIL import Image
+        from d1npu2.fastflow import FastFlowD1
+        from d1npu2.questions import validate_questions
+
+        questions = {str(i): {"type": "noul", "instructions": "Is this a blue image?"}
+                     for i in range(16)}
+        image = Image.new("RGB", (640, 384), "blue")
+        state = "Examine the screenshot."
+        with FastFlowD1(MODEL, RUNTIME, pack_questions=True) as model:
+            def run(size):
+                answers = model.decide(state, questions, image, image_size=size)
+                self.assertEqual(list(answers), list(questions))
+                return answers
+
+            small = run((480, 256))
+            info = model.last_timing
+            self.assertFalse(info["vision_cached"])
+            self.assertEqual(info["question_counts"], [16])
+            self.assertEqual(small, run((480, 256)))
+            self.assertTrue(model.last_timing["vision_cached"])
+            self.assertEqual(model.last_timing["vision_s"], 0.)
+            run((256, 480))
+            self.assertFalse(model.last_timing["vision_cached"])
+            run((800, 448))
+            self.assertFalse(model.last_timing["vision_cached"])
+            expected, _ = model.encoder.prepare(state, validate_questions(questions), image_tokens=350)
+            self.assertEqual(model.last_timing["packed_tokens"], [expected["input_ids"].shape[1]])
+            self.assertEqual(small, run((480, 256)))
+            self.assertFalse(model.last_timing["vision_cached"])
+            with self.assertRaisesRegex(ValueError, "requires an image"):
+                model.decide(state, questions, image_size=(480, 256))
+
     def test_batch_uses_independent_sequences_and_releases_session(self):
         from PIL import Image
         from d1npu2.fastflow import FastFlowD1

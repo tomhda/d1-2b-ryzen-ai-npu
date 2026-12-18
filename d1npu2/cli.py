@@ -35,6 +35,8 @@ def main(argv=None):
         parser.add_argument('--packed-projections',action='store_true',
                             help='Combine gate/up and K/Q/V on Ryzen AI 1.9.0 (includes fused SwiGLU)')
         parser.add_argument('--fastflow',metavar='DIR',help='Use the experimental FastFlowLM runtime and its separate d1 weights')
+        parser.add_argument('--image-size',metavar='WIDTHxHEIGHT',help='FastFlowLM only, multiples of 32 (default 640x384)')
+        parser.add_argument('--pack-questions',action='store_true',help='FastFlowLM only, regroup questions to reduce padding. Answers may change.')
         parser.add_argument('--cache-dir');parser.add_argument('--ryzen-ai-dir');parser.add_argument('--profile-dir');parser.add_argument('--output')
     a=p.parse_args(argv)
     if a.command=='download':
@@ -45,6 +47,14 @@ def main(argv=None):
     if a.fastflow is not None and (not a.fastflow or a.tiled_attention or a.fused_swiglu or a.packed_projections
                                   or a.cache_dir or a.ryzen_ai_dir or a.profile_dir):
         p.error('--fastflow requires a runtime directory and cannot use Ryzen AI SDK flags')
+    if (a.pack_questions or a.image_size is not None) and not a.fastflow:
+        p.error('--image-size and --pack-questions require --fastflow')
+    size=None
+    if a.image_size is not None:
+        if not a.image:p.error('--image-size requires --image')
+        from .fastflow import _validate_size
+        try:size=_validate_size(tuple(int(v) for v in a.image_size.lower().split('x')))
+        except ValueError:p.error('Expected WIDTHxHEIGHT in multiples of 32 with 65536 to 1638400 pixels')
     from .engine import D1
     if a.command=='screen-check':
         if not a.image:p.error('screen-check requires --image')
@@ -59,8 +69,8 @@ def main(argv=None):
     with native_output_to_stderr():
         if a.fastflow is not None:
             from .fastflow import FastFlowD1
-            with FastFlowD1(a.model,a.fastflow) as engine:
-                result=engine.decide(state,questions,a.image)
+            with FastFlowD1(a.model,a.fastflow,pack_questions=a.pack_questions) as engine:
+                result=engine.decide(state,questions,a.image,image_size=size)
         else:
             engine=D1(a.model,cache_dir=a.cache_dir,ryzen_ai_dir=a.ryzen_ai_dir,profile_dir=a.profile_dir,
                       tiled_attention=a.tiled_attention,fused_swiglu=a.fused_swiglu,

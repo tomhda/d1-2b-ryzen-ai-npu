@@ -30,6 +30,9 @@ def vision_fingerprint(model):
     manifest=json.loads((model.parent.parent/'model-manifest.json').read_text(encoding='utf8'))
     item=next(v for v in manifest['files'] if v['path']=='vision/vision_encoder_npu.onnx_data')
     if stat.st_size!=item['bytes']:raise ValueError('Vision weight size does not match the model manifest')
+    # A same-size replacement can retain the original timestamp on Windows.
+    # Check once when opening the session, preserving existing marker identities.
+    if file_sha256(weights)!=item['sha256']:raise ValueError('Vision weight SHA-256 does not match the model manifest')
     return {'model_sha256':hashlib.sha256(model.read_bytes()).hexdigest(),'weights_bytes':stat.st_size,
             'weights_mtime_ns':stat.st_mtime_ns,'manifest_weights_sha256':item['sha256']}
 
@@ -99,7 +102,7 @@ def vision_session(model,cache,profile=None):
         if record.get('identity')!=identity:
             previous_identity=record.get('identity',{})
             changed={name for name in set(previous_identity)|set(identity) if previous_identity.get(name)!=identity.get(name)}
-            if changed=={'weights_mtime_ns'} and file_sha256(model.parent/'vision_encoder_npu.onnx_data')==identity['manifest_weights_sha256']:
+            if changed=={'weights_mtime_ns'}:
                 record['identity']=identity;temporary=root/'complete.json.tmp'
                 temporary.write_text(json.dumps(record,indent=2),encoding='utf8');temporary.replace(marker)
             else:raise RuntimeError('Vision weights changed; use a new --cache-dir. Existing cache was retained.')

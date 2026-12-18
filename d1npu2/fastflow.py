@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from .inputs import Inputs
+from .packing import question_groups
 from .questions import format_answer, validate_questions, validate_state
 
 
@@ -36,27 +37,44 @@ def _load(path):
         func = getattr(dll, name)
         func.restype = result
         func.argtypes = args
+    if hasattr(dll, "d1_encode_image_grid"):
+        dll.d1_encode_image_grid.restype = num
+        dll.d1_encode_image_grid.argtypes = [ptr, ptr, num, num, num]
     return dll
 
 
-def _patches(image):
-    """Bicubic 640x384, 2x2 merge blocks, RGB channels then two identical frames."""
+DEFAULT_SIZE = (640, 384)
+
+
+def _validate_size(size):
+    if (not isinstance(size, (tuple, list)) or len(size) != 2
+            or not all(type(v) is int and v > 0 and v % 32 == 0 for v in size)
+            or not 65536 <= size[0] * size[1] <= 1638400):
+        raise ValueError("Width and height must be positive multiples of 32 with 65536 to 1638400 pixels")
+    return tuple(size)
+
+
+def _resize(image, size):
     if isinstance(image, (str, Path)):
         with Image.open(image) as opened:
             image = opened.convert("RGB")
-    rgb = image.convert("RGB").resize((640, 384), Image.Resampling.BICUBIC)
-    # Normalize only 256 possible intensities, rounding float32 to bfloat16 once.
+    return image.convert("RGB").resize(size, Image.Resampling.BICUBIC)
+
+
+def _patches(rgb):
+    """2x2 merge blocks, RGB channels then two identical frames."""
+    w, h = rgb.size
     raw = ((np.arange(256, dtype=np.float32) - 127.5) / 127.5).view(np.uint32)
     lut = ((raw + 0x7fff + ((raw >> 16) & 1)) >> 16).astype(np.uint16)
-    blocks = np.asarray(rgb).reshape(12, 2, 16, 20, 2, 16, 3).transpose(0, 3, 1, 4, 6, 2, 5)
-    return np.repeat(lut[blocks][..., None, :, :], 2, axis=-3).reshape(960, 1536)
+    blocks = np.asarray(rgb).reshape(h//32, 2, 16, w//32, 2, 16, 3).transpose(0, 3, 1, 4, 6, 2, 5)
+    return np.repeat(lut[blocks][..., None, :, :], 2, axis=-3).reshape(-1, 1536)
 
 
 class _Prepared:
-    def __init__(self, encoder, state, group, image, index):
+    def __init__(self, encoder, state, group, image_tokens, index):
         self.index = index
         self.group = group
-        feed, self.typed = encoder.prepare(state, group, has_image=image)
+        feed, self.typed = encoder.prepare(state, group, has_image=bool(image_tokens), image_tokens=image_tokens)
         self.ids = feed["input_ids"][0].astype(np.int32)
         self.slots = feed["slot_positions"].astype(np.int32)
         prefix = np.count_nonzero(feed["question_ids"] == -1)
@@ -67,9 +85,9 @@ class _Prepared:
         }), dtype=np.int32)
         self.logits = np.empty((len(group), len(self.codes)), dtype=np.float32)
         position = -1
-        if image:
+        if image_tokens:
             loc = np.flatnonzero(self.ids == 125030)
-            if len(loc) != 240 or loc[-1] - loc[0] != 239:
+            if len(loc) != image_tokens or loc[-1] - loc[0] != image_tokens - 1:
                 raise ValueError("Expected a single contiguous image span")
             position = int(loc[0])
         # Keep the owning arrays alive until inference and readout both finish.
@@ -113,7 +131,7 @@ def _batches(sets):
 class FastFlowD1:
     """One native session. Use as a context manager to release all device resources."""
 
-    def __init__(self, model_dir, fastflow_dir):
+    def __init__(self, model_dir, fastflow_dir, *, cache_image=True, pack_questions=False):
         root = Path(fastflow_dir).resolve()
         package = root / "D1-2B-NPU2"
         native = root / "native"
@@ -128,6 +146,12 @@ class FastFlowD1:
         self.encoder = Inputs(model_dir)
         self._vision_path = package / "vision_weight.q4nx"
         self._dll = _load(native / "bin/d1_fastflow.dll")
+        self._grid = getattr(self._dll, "d1_encode_image_grid", None)
+        if pack_questions and self._grid is None:
+            raise RuntimeError("Rebuild the FastFlowLM bridge with tools/build_fastflow.py for adaptive grouping")
+        self._cache_image = cache_image
+        self._image_key = None
+        self._pack_questions = pack_questions
         self._lock = threading.RLock()
         self._ctx = self._dll.d1_create(bytes(package), bytes(native))
         self._check(not self._ctx)
@@ -147,6 +171,7 @@ class FastFlowD1:
 
     def close(self):
         with self._lock:
+            self._image_key = None
             self._release()
 
     def _ensure_open(self):
@@ -162,8 +187,33 @@ class FastFlowD1:
                 self._check(self._dll.d1_prepare_vision(self._ctx, bytes(self._vision_path)))
                 self._vision_ready = True
 
-    def decide(self, state, questions, image=None):
-        return self._decide([validate_state(state)], questions, image)[0]
+    def _encode_image(self, image, size):
+        if self._grid is None and size != DEFAULT_SIZE:
+            raise RuntimeError("Rebuild the FastFlowLM bridge with tools/build_fastflow.py for variable image sizes")
+        rgb = _resize(image, size)
+        # A path or a PIL object can change in place. Retain only the digest and
+        # dimensions of the exact RGB input to the single native vision slot.
+        key = (size, hashlib.sha256(rgb.tobytes()).digest()) if self._cache_image else None
+        if key is not None and key == self._image_key:
+            return 0., True
+        self.prepare_vision()
+        data = _patches(rgb)
+        self._image_key = None  # A failed encode must never associate old pixels with new features.
+        t = time.perf_counter()
+        if self._grid is None:
+            code = self._dll.d1_encode_image(self._ctx, data.ctypes.data, data.size)
+        else:
+            w, h = size
+            code = self._grid(self._ctx, data.ctypes.data, data.size, h // 16, w // 16)
+        self._check(code)
+        self._image_key = key
+        return time.perf_counter() - t, False
+
+    def decide(self, state, questions, image=None, *, image_size=None):
+        if image is None and image_size is not None:
+            raise ValueError("image_size requires an image")
+        size = DEFAULT_SIZE if image_size is None else _validate_size(image_size)
+        return self._decide([validate_state(state)], questions, image, size)[0]
 
     def decide_text_batch(self, states, questions):
         """Apply the same questions to independent text requests in input order."""
@@ -171,31 +221,32 @@ class FastFlowD1:
             raise ValueError("states must be a nonempty list or tuple of text states")
         return self._decide([validate_state(state) for state in states], questions, None)
 
-    def _decide(self, states, questions, image):
+    def _decide(self, states, questions, image, size=None):
         items = list(validate_questions(questions).items())
         with self._lock:
             self._ensure_open()
             started = time.perf_counter()
+            image_tokens = size[0] * size[1] // 1024 if image is not None else 0
             sets = (
-                _Prepared(self.encoder, state, dict(items[i:i+12]), image is not None, index)
-                for index, state in enumerate(states) for i in range(0, len(items), 12)
+                _Prepared(self.encoder, state, group, image_tokens, index)
+                for index, state in enumerate(states)
+                for group in question_groups(self.encoder, state, items, image_tokens, self._pack_questions)
             )
-            vision_s = 0.
+            vision_s, hit = 0., False
             if image is not None:
-                self.prepare_vision()
-                data = _patches(image)
-                t = time.perf_counter()
-                self._check(self._dll.d1_encode_image(self._ctx, data.ctypes.data, data.size))
-                vision_s = time.perf_counter() - t
+                vision_s, hit = self._encode_image(image, size)
             tokens, times, result = [], [], [{} for _ in states]
+            groups = []
             for batch in _batches(sets):
                 descriptors = (_Set * len(batch))(*(item.native for item in batch))
                 t = time.perf_counter()
                 self._check(self._dll.d1_run(self._ctx, descriptors, len(batch)))
                 times.append(time.perf_counter() - t)
                 for item in batch:
+                    groups.append(len(item.group))
                     tokens.append(len(item.ids))
                     result[item.index].update(item.answers(self.encoder))
             self.last_timing = dict(total_s=time.perf_counter() - started, vision_s=vision_s,
-                                    packed_tokens=tokens, language_s=times)
+                                    packed_tokens=tokens, language_s=times, question_counts=groups,
+                                    vision_cached=hit, image_size=size if image is not None else None)
             return result

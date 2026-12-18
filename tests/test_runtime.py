@@ -43,13 +43,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result,{'type':'score','score':2.0,'confidence':.55,'probabilities':{'0':.3,'1':.15,'2':.55},'legend':{'0':'low','1':'mid','2':'high'}})
         self.assertEqual(format_answer('score',['0','1','2'],[.2,.3,.5])['score'],1.0)
 
-    def test_external_weight_change_alters_fingerprint(self):
+    def test_same_size_and_mtime_cannot_hide_external_weight_change(self):
+        import hashlib, os
         with tempfile.TemporaryDirectory() as directory:
             root=pathlib.Path(directory);(root/'vision').mkdir();model=root/'vision'/'vision_encoder_npu.onnx';model.write_bytes(b'graph')
             data=model.with_name('vision_encoder_npu.onnx_data');data.write_bytes(b'weights')
-            (root/'model-manifest.json').write_text(json.dumps({'files':[{'path':'vision/vision_encoder_npu.onnx_data','bytes':7,'sha256':'example'}]}))
+            (root/'model-manifest.json').write_text(json.dumps({'files':[{'path':'vision/vision_encoder_npu.onnx_data','bytes':7,'sha256':hashlib.sha256(b'weights').hexdigest()}]}))
             first=vision_fingerprint(model);data.write_bytes(b'changed')
-            self.assertNotEqual(first,vision_fingerprint(model))
+            os.utime(data,ns=(data.stat().st_atime_ns,first['weights_mtime_ns']))
+            with self.assertRaisesRegex(ValueError,'SHA-256'):
+                vision_fingerprint(model)
 
     def test_incomplete_context_never_gets_completion_marker(self):
         with tempfile.TemporaryDirectory() as directory:

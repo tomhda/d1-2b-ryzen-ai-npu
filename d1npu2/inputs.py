@@ -1,4 +1,4 @@
-"""Exact fixed-image input construction using the checkpoint's pure prompt code."""
+"""Exact text and image input construction using the checkpoint's pure prompt code."""
 import ast,importlib,json,pathlib,sys,types
 import numpy as np
 from tokenizers import Tokenizer
@@ -32,14 +32,24 @@ class Inputs:
         code=ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[]));namespace={}
         exec(compile(code,str(SRC/'attention.py'),'exec'),namespace);self.pack_set=namespace['pack_set']
 
-    def prepare(self,state,questions,has_image=True):
-        prompt=self.prompt;tok=self.tokenizer;qs=[prompt.as_question(q) for q in questions.values()]
-        if len(qs)>16:raise ValueError('This image runtime supports at most 16 packed questions per set')
-        markup=('<|vision_start|>'+'<|image|>'*240+'<|vision_end|>') if has_image else ''
+    def _prefix(self, state, image_tokens):
+        prompt=self.prompt;tok=self.tokenizer
+        markup=('<|vision_start|>'+'<|image|>'*image_tokens+'<|vision_end|>') if image_tokens else ''
         prefix=prompt.prefix_text(tok,state,tok.bos_token,prompt.DEFAULT_STATE_STYLE,prompt.DEFAULT_SYSTEM,markup)
-        layouts=[prompt.suffix_layout(tok,q,'<think></think>','desc') for q in qs]
+        return prefix,prompt.question_header(tok,state)
+
+    def _layouts(self, questions):
+        prompt=self.prompt;tok=self.tokenizer
+        qs=[prompt.as_question(q) for q in questions.values()]
+        return qs,[prompt.suffix_layout(tok,q,'<think></think>','desc') for q in qs]
+
+    def prepare(self,state,questions,has_image=True,*,image_tokens=240):
+        if len(questions)>16:raise ValueError('This image runtime supports at most 16 packed questions per set')
+        tok=self.tokenizer
+        prefix,header=self._prefix(state,image_tokens if has_image else 0)
+        qs,layouts=self._layouts(questions)
         suffixes=[v[0] for v in layouts];offsets=[v[1] for v in layouts]
-        ids,state_length,question,ends=self.pack_set(tok,prefix,suffixes,prompt.question_header(tok,state),offsets)
+        ids,state_length,question,ends=self.pack_set(tok,prefix,suffixes,header,offsets)
         if len(ids)>4096:raise ValueError('Input exceeds 4096 tokens')
         positions=[p for own in ends for p in own]
         if len(positions)!=len(qs):raise ValueError('Only single-slot question types are supported')
