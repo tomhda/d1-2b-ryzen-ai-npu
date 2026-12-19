@@ -26,6 +26,17 @@ language:
 
 [日本語](#日本語) · [Setup](https://github.com/tomhda/d1-2b-ryzen-ai-npu#requirements-and-installation) · [How it works](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md)
 
+## December 19, 2026 · FastFlowLM energy per request
+
+With the [separate FastFlowLM BFP16 weights](https://huggingface.co/FastFlowLM/D1-2B-NPU2), switching from the 512-row to the 128-row NPU kernel cut **whole-system energy per request by 38.9%**. For the INT4 model hosted here, see the [screenshot energy measurements](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md#energy-per-screen).
+
+| Energy per request | 512 rows | 128 rows | Reduction |
+|---|---:|---:|---:|
+| Whole system | 3.36 J | 2.06 J | 38.9% |
+| NPU only | 0.055 J | 0.040 J | 28.2% |
+
+Each request covered three questions on a 123-token text input. On a Ryzen AI 7 PRO 350 with AC power and NPU Turbo, we measured two batches of 256 requests per kernel after warm-up. Windows Energy Meter readings include idle power. The system total includes the NPU. [Test conditions and results across five power modes](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/8241fd1a027e65135f2795ac630c4e795a576cc6/docs/fastflow.md#energy-per-request)
+
 ## December 18, 2026 · [Windows runtime v0.2.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0)
 
 **Using this INT4 model?** Keep your files and update the runtime. On Ryzen AI 1.9.0, try `--tiled-attention --packed-projections`. [Packing projections](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.2.0/docs/how-it-works.md#packed-projections) cuts the number of NPU projection calls from 143 to 97 per language pass. On 24 screenshots with 24 questions each, median latency fell from 1.682 to 1.478 seconds (12.2%) compared with tiled attention and fused SwiGLU on a Ryzen AI 7 PRO 350.
@@ -115,6 +126,17 @@ Model files and upstream checkpoint source use the LFM Open License v1.0 (`LICEN
 ## 日本語
 
 Windows 11とAMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Ryzen AI Software **1.9.0**（ONNX Runtime 1.30）と**1.8.0**（同1.27）に対応しています。PyTorch・transformers・torchvisionは不要です。
+
+### 2026年12月19日　FastFlowLMの短文1件あたりの電力量
+
+[FastFlowLM用のBFP16モデル](https://huggingface.co/FastFlowLM/D1-2B-NPU2)でNPUカーネルを512行版から128行版に切り替えると、**1件あたりの電力量がシステム全体で38.9%減りました**。このページで配布するINT4モデルの結果は、[画面判定時の電力量](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/ja/how-it-works.md#1画面あたりの電力量)に掲載しています。
+
+| 1件あたりの電力量 | 512行版 | 128行版 | 削減率 |
+|---|---:|---:|---:|
+| システム全体 | 3.36 J | 2.06 J | 38.9% |
+| NPU単体 | 0.055 J | 0.040 J | 28.2% |
+
+123トークンの短文に対する3問をまとめて1件としました。Ryzen AI 7 PRO 350（AC接続、NPU Turbo）で、ウォームアップ後に256件を連続処理する測定を各カーネルで2回行いました。Windows Energy Meterの値から待機時電力は差し引いていません。システム全体の値にはNPUも含みます。[測定条件と電源モード5種類の結果](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/8241fd1a027e65135f2795ac630c4e795a576cc6/docs/ja/fastflow.md#1件あたりの電力量)
 
 ### 2026年12月18日　[Windows版 v0.2.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0)
 
