@@ -36,6 +36,20 @@ class CliTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    def test_medium_requires_a_fresh_short_build(self):
+        from tools import build_fastflow
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaisesRegex(ValueError, "--short-kernel"):
+                build_fastflow.build(root, medium_kernel=root)
+            with self.assertRaisesRegex(ValueError, "128 or 256"):
+                build_fastflow.verify_short(root, rows=512)
+            with patch.object(build_fastflow, "verify_short") as verify:
+                (root / "native").mkdir()
+                with self.assertRaises(FileExistsError):
+                    build_fastflow.build(root, short_kernel=root, medium_kernel=root)
+                verify.assert_called_once_with(root, rows=256)
+
     @unittest.skipUnless(HOST, "Install the runtime dependencies")
     def test_tokenizer_supports_checkpoint_calls(self):
         from tokenizers import Tokenizer
@@ -208,6 +222,32 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(model.decide_text_batch(states, questions), serial)
             self.assertEqual(model.decide_text_batch(states[::-1], questions), serial[::-1])
             self.assertEqual(model.decide(states[0], questions), serial[0])
+
+    def test_final_convolution_history_and_medium_kernel(self):
+        from d1npu2.fastflow import FastFlowD1
+        from d1npu2.questions import validate_questions
+
+        # Batches keep the full 512-row path. A single sequence can trim the
+        # final block only if each readout has six preceding rows in that block.
+        single = {"a": {"type": "noul", "instructions": "返金は承認済みですか？"}}
+        mixed = dict(single, b={"type": "choice", "instructions": "Which color?",
+                                "criteria": {"blue": "Blue", "red": "Red"}},
+                     c={"type": "score", "instructions": "Rate urgency.",
+                        "criteria": ["low", "medium", "high"]})
+        with FastFlowD1(MODEL, RUNTIME, cache_image=False) as model:
+            for questions, lengths in ((single, (518, 519, 768, 769, 1030, 1031)),
+                                       (mixed, (513, 676, 1244, 1025, 704))):
+                prefix = "至急、青い靴を返品したい。返金はまだです。"
+                feed, _ = model.encoder.prepare(prefix + " x", validate_questions(questions),
+                                                has_image=False, image_tokens=0)
+                offset = feed["input_ids"].shape[1] - 1
+                for n in lengths:
+                    with self.subTest(tokens=n):
+                        state = prefix + " x" * (n - offset)
+                        expected = model.decide_text_batch([state, "Control"], questions)[0]
+                        self.assertEqual(len(model.last_timing["language_s"]), 1)
+                        self.assertEqual(model.decide(state, questions), expected)
+                        self.assertEqual(model.last_timing["packed_tokens"], [n])
 
     def test_single_short_sets_match_full_kernel_across_mask_changes(self):
         from d1npu2.fastflow import FastFlowD1

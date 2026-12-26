@@ -12,7 +12,7 @@ d1npu2/bin/win_amd64/LICENSE-onnxruntime.txt.
 
 The optional Windows FastFlowLM backend is based on ROCm/FastFlowLM
 (f7680d64e5552c005ae5a3308706303f95a4425e). Modifications include a Python
-bridge, vectorized host operations and a 128-row d1 kernel. The prebuilt
+bridge, vectorized host operations and 128- and 256-row d1 kernels. The prebuilt
 archive includes FastFlowLM's THIRD_PARTY_NOTICES.txt, with the AMD MIT
 license and additional notices. The AMD NPU driver and FastFlowLM BFP16
 model weights are distributed separately.

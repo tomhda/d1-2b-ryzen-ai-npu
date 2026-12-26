@@ -48,7 +48,7 @@ def optimize(source):
     return source
 
 
-def compile_host(run, work: Path, flags, *, short=False):
+def compile_host(run, work: Path, flags, *, short=False, medium=False):
     kit = Path("flm/flm-dev-kit/FLM_DLL")
     detail = kit / "detail/lfm3_npu"
     engine = work / detail / "d1_npu.cpp"
@@ -60,7 +60,9 @@ def compile_host(run, work: Path, flags, *, short=False):
             from fastflow_short import short_header, short_host
         header = engine.with_name("d1_acc16.hpp").read_text(encoding="utf-8")
         engine.with_name("d1_small.hpp").write_text(short_header(header), encoding="utf-8")
-        source = short_host(source)
+        if medium:
+            engine.with_name("d1_mid.hpp").write_text(short_header(header, rows=256), encoding="utf-8")
+        source = short_host(source, medium=medium)
     engine.write_text(source, encoding="utf-8")
     # Match the upstream static aiebu runtime. Compile readout separately with
     # precise arithmetic so the vendor engine's /fp:fast never changes logits.

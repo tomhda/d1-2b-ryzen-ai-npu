@@ -26,6 +26,12 @@ language:
 
 [日本語](#日本語) · [Setup](https://github.com/tomhda/d1-2b-ryzen-ai-npu#requirements-and-installation) · [How it works](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md)
 
+## December 27, 2026 · [Windows runtime v0.3.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.3.0)
+
+The optional FastFlowLM backend now includes a 256-row NPU kernel for single inputs of 513–768 tokens. On a Ryzen AI 7 PRO 350 in NPU Turbo mode, three questions took a median of **191.9 ms at 676 tokens** and **289.6 ms at 1,244 tokens** over local HTTP (32 calls each). [Setup and measurements](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.3.0/docs/fastflow.md#long-text)
+
+These results use [FastFlowLM’s separate BFP16 weights](https://huggingface.co/FastFlowLM/D1-2B-NPU2). The INT4 weights hosted here are unchanged.
+
 ## December 19, 2026 · FastFlowLM energy per request
 
 With the [separate FastFlowLM BFP16 weights](https://huggingface.co/FastFlowLM/D1-2B-NPU2), switching from the 512-row to the 128-row NPU kernel cut **whole-system energy per request by 38.9%**. For the INT4 model hosted here, see the [screenshot energy measurements](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/main/docs/how-it-works.md#energy-per-screen).
@@ -126,6 +132,12 @@ Model files and upstream checkpoint source use the LFM Open License v1.0 (`LICEN
 ## 日本語
 
 Windows 11とAMD Ryzen AI 300シリーズのNPUでd1-2Bを利用できます。Ryzen AI Software **1.9.0**（ONNX Runtime 1.30）と**1.8.0**（同1.27）に対応しています。PyTorch・transformers・torchvisionは不要です。
+
+### 2026年12月27日　[Windows版 v0.3.0](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.3.0)
+
+FastFlowLM版に、入力が1組で513〜768トークンのときに使う256行のNPUカーネルを追加しました。Ryzen AI 7 PRO 350のNPUをTurboに設定し、ローカルHTTP経由で各3問を32回ずつ測定しました。中央値は **676トークンで191.9 ms、1,244トークンで289.6 ms** です。[導入手順と測定条件](https://github.com/tomhda/d1-2b-ryzen-ai-npu/blob/v0.3.0/docs/ja/fastflow.md#長文判定)
+
+測定には[FastFlowLM専用のBFP16重み](https://huggingface.co/FastFlowLM/D1-2B-NPU2)を使いました。ここで配布しているINT4の重みに変更はありません。
 
 ### 2026年12月19日　FastFlowLMの短文1件あたりの電力量
 

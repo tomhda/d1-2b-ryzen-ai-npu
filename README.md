@@ -6,7 +6,9 @@ Framework-free runtime for [LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2
 
 d1 returns calibrated probabilities for typed questions without generating text. This runtime supports `noul` (yes/no), `choice` and `score`, with text and at most one image. It packs up to 12 questions per forward pass, uses a 4096-token context and automatically resizes input images to **640×384**. Audio, video and extraction question types are not supported.
 
-The [experimental FastFlowLM backend](docs/fastflow.md) uses separate BFP16 weights and Windows XRT. It can [reuse image features, resize inputs and group questions](docs/fastflow.md#image-reuse-size-and-question-grouping). The [prebuilt Windows runtime](docs/fastflow.md#setup) includes a [128-row NPU kernel](docs/fastflow.md#optional-128-row-npu-kernel) that speeds up a single question set with up to 128 tokens including the prompt. Some decisions differ from the SDK backend. See [energy per request for text and images across five NPU modes](docs/fastflow.md#energy-per-request).
+The [experimental FastFlowLM backend](docs/fastflow.md) uses separate BFP16 weights and Windows XRT. It supports [image reuse, resizing and question grouping](docs/fastflow.md#image-reuse-size-and-question-grouping). Some decisions differ from the SDK backend.
+
+The [prebuilt Windows runtime](docs/fastflow.md#setup) includes a [128-row kernel for short inputs](docs/fastflow.md#optional-128-row-npu-kernel) and a [256-row kernel for 513–768 tokens](docs/fastflow.md#long-text). On a Ryzen AI 7 PRO 350 in NPU Turbo mode, v0.3.0 answered three questions over local HTTP in a median of **191.9 ms at 676 tokens** and **289.6 ms at 1,244 tokens**. See [energy per request across five NPU modes](docs/fastflow.md#energy-per-request).
 
 Powered by [FastFlowLM](https://github.com/ROCm/FastFlowLM) when you select `--fastflow`.
 

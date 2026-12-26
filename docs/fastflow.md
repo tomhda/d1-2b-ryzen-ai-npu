@@ -6,7 +6,7 @@ The experimental `--fastflow` backend runs d1-2B on XDNA 2 via [FastFlowLM’s d
 
 ## Setup
 
-Use Windows 11 x64, Python 3.12, an AVX-512 CPU, an XRT-capable AMD NPU driver and the x64 Visual C++ runtime. The [prebuilt runtime](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.2.0) includes the 128-row kernel. It runs without a compiler or Docker.
+Use Windows 11 x64, Python 3.12, an AVX-512 CPU, an XRT-capable AMD NPU driver and the x64 Visual C++ runtime. The [prebuilt runtime](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/tag/v0.3.0) includes the 128-, 256- and 512-row kernels. It runs without a compiler or Docker.
 
 Run from the repository root. Choose an ASCII path for `$ff`. The BFP16 model download is 2.43 GB. If you already have the INT4 package, point `$prompt` at its directory and skip the first `hf download`. The prompt directory contains Python code that runs locally.
 
@@ -22,7 +22,7 @@ python -m d1npu2 decide --model $prompt --fastflow $ff --questions examples/ques
 python -m d1npu2 screen-check --model $prompt --fastflow $ff --image screenshot.png
 ```
 
-`--prebuilt` checks the SHA-256 hashes of the weights, configuration and release ZIP before extraction. To use a local copy, pass `--prebuilt path/to/archive.zip`. Use a new directory if `$ff\native` contains a different build. SDK options such as `--packed-projections` and `--profile-dir` are incompatible with this backend.
+`--prebuilt` checks the SHA-256 hashes of the weights, configuration and release ZIP before extraction. To use a local copy, pass `--prebuilt path/to/archive.zip`. To upgrade from v0.2.0, close any running sessions, rename `$ff\native` to an unused backup name and rerun `python tools/build_fastflow.py $ff --prebuilt` from the v0.3.0 checkout. The weights and prompt files can stay in place. SDK options such as `--packed-projections` and `--profile-dir` are incompatible with this backend.
 
 ### Build from source
 
@@ -51,7 +51,7 @@ On Windows with a Ryzen AI 7 PRO 350 on AC, NPU Turbo and eight CPU threads, the
 
 ## Optional 128-row NPU kernel
 
-For a single set of up to 128 packed tokens, the [specialized host](../tools/fastflow_short.py) selects a second XRT context. The NPU handles 32 rows per core and alternates two weight buffers. The CPU computes the attention gates while the NPU projects Q, K and V. Larger sets, batches of independent sets and the vision tower keep using the existing kernels. Both contexts share model weights. The feature requires the normal control-packet switches.
+For a single set of up to 128 packed tokens, the [specialized host](../tools/fastflow_short.py) selects a second XRT context. The NPU handles 32 rows per core and alternates two weight buffers. The CPU computes the attention gates while the NPU projects Q, K and V. The v0.3.0 prebuilt runtime also includes the [256-row kernel](#long-text) for single sets of 513–768 tokens. Other input sizes, batches of independent sets and the vision tower keep using the original kernels. All contexts share model weights. The feature requires the normal control-packet switches.
 
 Every core accumulates partial products in the same order as the 512-row kernel uses for its first 128 rows. Across 112 test inputs, both builds returned identical answers and probabilities for all 192 questions.
 
@@ -71,7 +71,33 @@ With an existing Linux build environment, use `--prepare-only` on the first comm
 
 On the same Windows PC with NPU Turbo and eight CPU threads, we ran the 123-token test in the order 512, 128, 128, 512 rows. Each run had five warmups and 50 single requests. Median latency across 100 requests per build fell from **79.47 to 51.88 ms (34.7%)**. The answer hashes matched. The 128-row build measured 65.43 ms in a separate 50-request run in Default power mode.
 
-With all four inputs shuffled as above, the 128-row build measured **57.67 ms** for short text over 60 calls. The three run medians were 56.58, 57.69 and 57.91 ms. The remaining medians were 167.13 ms for 676 tokens, 256.43 ms for 1,244 tokens and 194.36 ms for the image. These three inputs use the existing 512-row path. Differences between runs on that path do not measure the benefit of the short kernel.
+In v0.2.0, with all four inputs shuffled as above, the 128-row build measured **57.67 ms** for short text over 60 calls. The three run medians were 56.58, 57.69 and 57.91 ms. The remaining medians were 167.13 ms for 676 tokens, 256.43 ms for 1,244 tokens and 194.36 ms for the image. These three inputs use the existing 512-row path. Differences between runs on that path do not measure the benefit of the short kernel.
+
+## Long text
+
+The [prebuilt runtime](#setup) includes these optimizations. To build from source instead, use the build tools above with a fresh `$ff` directory containing the same `D1-2B-NPU2` weights.
+
+```powershell
+python tools/build_short_kernel.py "$ff\kernel-128"
+python tools/build_short_kernel.py "$ff\kernel-256" --rows 256
+python tools/build_fastflow.py $ff --short-kernel "$ff\kernel-128" --medium-kernel "$ff\kernel-256"
+```
+
+A single set of 513–768 packed tokens uses three 256-row parts in one XRT context. Reordering input and output rows preserves the accumulation order of the 512-row kernel. The engine switches kernels only between passes. Larger inputs keep the 512-row kernel to limit weight transfers.
+
+For single sets over 512 tokens, the CPU computes four gates together. All rows participate in the last attention operation. The remaining projections and final convolution use just the last part if it contains every answer position and its six preceding rows. Otherwise, the engine keeps all parts. Batches of independent sets always keep all parts.
+
+On a Ryzen AI 7 PRO 350 (Windows, AC, NPU Turbo, eight CPU threads), we compared three builds over local HTTP using the same two synthetic inputs from [the benchmark](../examples/benchmark_fastflow.py). Each request asked three questions. We ran the builds in the order shown below and then in reverse. Each run had four warmups and 16 timed calls per input. The table gives the median of 32 calls per input and build. The returned probabilities matched across builds.
+
+| Build | 676 tokens | 1,244 tokens |
+|---|---:|---:|
+| FastFlowLM 1.0.17 | 217.3 ms | 317.3 ms |
+| v0.2.0 | 207.1 ms | 306.0 ms |
+| v0.3.0 | 191.9 ms | 289.6 ms |
+
+Across a separate set of 77 inputs, v0.3.0 matched v0.2.0 on all 288 answers and their probabilities. [Download the HTTP samples](https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/download/v0.3.0/d1-2b-0.3.0-benchmarks.json).
+
+These HTTP times include client and server overhead. Compare builds within this table. The earlier in-process measurements use a different timing boundary.
 
 ## Energy per request
 

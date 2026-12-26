@@ -21,8 +21,8 @@ SOURCES = {
     "xrt": "Xilinx/XRT/77c7088d804602a53c3eb489b9cb37b709bcd751",
 }
 ARCHIVE_URL = ("https://github.com/tomhda/d1-2b-ryzen-ai-npu/releases/download/"
-               "v0.2.0/d1-fastflow-0.2.0-windows-x64.zip")
-ARCHIVE_SHA256 = "8a8d4af28ccfe487f40e322ff83f96b9c88abfb0369b83ca86b98fc00abbb5a4"
+               "v0.3.0/d1-fastflow-0.3.0-windows-x64.zip")
+ARCHIVE_SHA256 = "3c01bf4c9f8c4a66c06abaf891d1bf5697fec3be36fda2a2d89f86e508beb46f"
 WEIGHTS = {
     "config.json": "06d1ed34cfe84553fd856595bae2475b89b367380a4c75d92daf597c69d3cbd3",
     "model.q4nx": "92cb346a13f9441e77e802e0b389dba43ec29fed4b072431b082fb8536f5421b",
@@ -47,7 +47,7 @@ def fetch(work, line):
     verify(dest, digest)
 
 
-def compile_bridge(work, env, *, optimized_host=False, short=False):
+def compile_bridge(work, env, *, optimized_host=False, short=False, medium=False):
     compiler_path = next(v for k, v in env.items() if k.upper() == "PATH")
 
     def run(name, *args):
@@ -68,29 +68,40 @@ def compile_bridge(work, env, *, optimized_host=False, short=False):
             from .fastflow_host import compile_host
         else:
             from fastflow_host import compile_host
-        compile_host(run, work, flags, short=short)
+        compile_host(run, work, flags, short=short, medium=medium)
         return
     run("cl.exe", *flags, "/arch:AVX2", "/MD", "/LD", "/Iflm/src/include",
         ROOT / "native/fastflow.cpp", "/link", "/Brepro", "/LIBPATH:flm/src/lib/xrt",
         "xrt_coreutil.lib", "lfm3_npu.lib", "q4_npu_eXpress.lib", "/OUT:d1_fastflow.dll")
 
 
-def verify_short(directory):
-    """Check the pinned kernel pair before installing it alongside the standard kernels."""
-    verify(directory / "short.switches", "506e779f757cdaeaf9e05b9f09a854d5cf3cd8b8a56db73d4934eca951f4cf3f")
-    path = directory / "short.xclbin"
+def verify_short(directory, *, rows=128):
+    """Check a pinned control packet and its exact compiled kernel payload."""
+    if rows == 128:
+        name, length = "short", 235195
+        packet = "506e779f757cdaeaf9e05b9f09a854d5cf3cd8b8a56db73d4934eca951f4cf3f"
+        payload = "40e77a9ad90c6c7db44cac5f628a2f2b27e1edef9374947492498ddc83c46187"
+    elif rows == 256:
+        name, length = "mid", 245947
+        packet = "717acae99cbb687aa088bbb8cae862c83106e554ec735e2b3e5477209286613d"
+        payload = "949e2c2aba9d680a8a9d2eb6aab3e7ab46a342b032168c47adeb12af4c48ab57"
+    else:
+        raise ValueError("Expected 128 or 256 rows")
+    verify(directory / f"{name}.switches", packet)
+    path = directory / f"{name}.xclbin"
     data = bytearray(path.read_bytes())
     # Only the IDs and timestamps vary between builds of this exact XRT image.
     # Ignore them in the comparison copy, including their trailing JSON copies.
-    if (len(data) != 235195 or data[232419:232435] != data[296:304].hex().encode()
-            or data[232450:232460] != str(int.from_bytes(data[312:320], "little")).encode()
-            or data[232610:232642] != data[416:432].hex().encode()):
-        raise ValueError(f"Unexpected short xclbin metadata in {path}")
-    for offset, length in ((296, 8), (312, 8), (416, 16), (229888, 16),
-                           (232419, 16), (232450, 10), (232610, 32)):
-        data[offset:offset + length] = bytes(length)
-    if hashlib.sha256(data).hexdigest() != "40e77a9ad90c6c7db44cac5f628a2f2b27e1edef9374947492498ddc83c46187":
-        raise ValueError(f"Unexpected short xclbin payload in {path}")
+    # Both XRT images have the same trailer relative to the end.
+    if (len(data) != length or data[-2776:-2760] != data[296:304].hex().encode()
+            or data[-2745:-2735] != str(int.from_bytes(data[312:320], "little")).encode()
+            or data[-2585:-2553] != data[416:432].hex().encode()):
+        raise ValueError(f"Unexpected {name} xclbin metadata in {path}")
+    for offset, size in ((296, 8), (312, 8), (416, 16), (-5307, 16),
+                         (-2776, 16), (-2745, 10), (-2585, 32)):
+        data[offset:offset + size] = bytes(size)
+    if hashlib.sha256(data).hexdigest() != payload:
+        raise ValueError(f"Unexpected {name} xclbin payload in {path}")
 
 
 def install_prebuilt(root, source):
@@ -109,6 +120,7 @@ def install_prebuilt(root, source):
             bundle.extractall(work)
         stage = work / "native"
         verify_short(stage / "xclbins/D1-Omni-2B-NPU2")
+        verify_short(stage / "xclbins/D1-Omni-2B-NPU2", rows=256)
         if target.exists():
             for file in stage.rglob("*"):
                 if file.is_file():
@@ -120,7 +132,13 @@ def install_prebuilt(root, source):
     print(f"Verified prebuilt runtime in {target}")
 
 
-def build(root, *, optimized_host=False, short_kernel=None, prebuilt=None):
+def build(root, *, optimized_host=False, short_kernel=None, medium_kernel=None, prebuilt=None):
+    if medium_kernel is not None:
+        if short_kernel is None or prebuilt is not None:
+            raise ValueError("--medium-kernel requires a source build with --short-kernel")
+        verify_short(medium_kernel, rows=256)
+        if (root / "native").exists():
+            raise FileExistsError("Use a new runtime directory for the experimental medium kernel")
     if short_kernel is not None:
         verify_short(short_kernel)
         optimized_host = True
@@ -140,7 +158,8 @@ def build(root, *, optimized_host=False, short_kernel=None, prebuilt=None):
         print(f"Fetching {len(lines)} pinned build inputs from GitHub", flush=True)
         with ThreadPoolExecutor(6) as pool:
             list(pool.map(lambda line: fetch(work, line), lines))
-        compile_bridge(work, env, optimized_host=optimized_host, short=short_kernel is not None)
+        compile_bridge(work, env, optimized_host=optimized_host, short=short_kernel is not None,
+                       medium=medium_kernel is not None)
         stage = work / "native"
         (stage / "bin").mkdir(parents=True)
         shutil.copyfile(work / "d1_fastflow.dll", stage / "bin/d1_fastflow.dll")
@@ -152,6 +171,10 @@ def build(root, *, optimized_host=False, short_kernel=None, prebuilt=None):
             for name in ("short.xclbin", "short.switches"):
                 shutil.copyfile(short_kernel / name, folder / name)
             verify_short(folder)
+            if medium_kernel is not None:
+                for name in ("mid.xclbin", "mid.switches"):
+                    shutil.copyfile(medium_kernel / name, folder / name)
+                verify_short(folder, rows=256)
         if not target.exists():
             stage.rename(target)
         else:
@@ -179,10 +202,14 @@ if __name__ == "__main__":
                         help="Build the d1 engine from pinned sources with AVX-512 host optimizations")
     parser.add_argument("--short-kernel", type=Path,
                         help="Enable the optimized host and short kernels from tools/build_short_kernel.py")
+    parser.add_argument("--medium-kernel", type=Path,
+                        help="Add the 256-row kernel and long-text optimizations to a new --short-kernel build")
     parser.add_argument("--prebuilt", nargs="?", const="download", metavar="ZIP",
                         help="Install the pinned AVX-512 build with the 128-row kernel from GitHub or a local ZIP")
     args = parser.parse_args()
+    if args.medium_kernel is not None and args.short_kernel is None:
+        parser.error("--medium-kernel requires --short-kernel")
     if args.prebuilt is not None and (args.optimized_host or args.short_kernel is not None):
         parser.error("--prebuilt cannot be combined with source build options")
     build(args.runtime.resolve(), optimized_host=args.optimized_host, short_kernel=args.short_kernel,
-          prebuilt=args.prebuilt)
+          medium_kernel=args.medium_kernel, prebuilt=args.prebuilt)
